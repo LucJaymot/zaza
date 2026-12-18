@@ -291,7 +291,7 @@ function load({ play = true, at = 0 } = {}) {
   }
   $('#np-cover-link').ariaLabel = `Voir ${s.artist ?? 'l’artiste'}`;
   $('#np-cover-link').hidden = false;
-  $('#np-cover').src = cover(s, 104);
+  $('#np-cover').src = cover(s, matchMedia('(max-width: 700px)').matches ? 600 : 104); // téléphone : grande pochette nette dans le lecteur plein écran
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: s.title, artist: s.artist,
@@ -342,6 +342,19 @@ audio.addEventListener('timeupdate', () => {
   }
 });
 // .playing sur la barre : bouton pause, et Ren passe du repos à la danse (style.css)
+// Téléphone : le mini-lecteur s'ouvre en plein écran au toucher (pochette, titre ou artiste)
+const phone = matchMedia('(max-width: 700px)');
+const setOpen = open => { bar.classList.toggle('open', open); $('#np-close').hidden = !open; };
+$('.np').addEventListener('click', e => {
+  if (!phone.matches || bar.classList.contains('open')) return; // ouvert : les liens vers l'artiste marchent
+  e.preventDefault(); setOpen(true);
+}, true);
+$('#np-close').onclick = () => setOpen(false);
+$('#np-close').hidden = true;
+addEventListener('hashchange', () => setOpen(false));
+addEventListener('keydown', e => { if (e.key === 'Escape' && bar.classList.contains('open')) setOpen(false); });
+$('#zen-btn').addEventListener('click', () => setOpen(false));
+phone.addEventListener('change', () => setOpen(false));
 audio.addEventListener('play', () => { bar.classList.add('playing'); $('#play').ariaLabel = 'Pause'; });
 audio.addEventListener('pause', () => {
   bar.classList.remove('playing'); $('#play').ariaLabel = 'Lecture';
@@ -612,6 +625,7 @@ seek.addEventListener('input', () => { dragging = true; $('#t-cur').textContent 
 seek.addEventListener('change', () => { audio.currentTime = seek.value; dragging = false; });
 audio.addEventListener('loadedmetadata', () => { seek.max = Math.floor(audio.duration) || 0; $('#t-dur').textContent = fmt(audio.duration); });
 audio.addEventListener('timeupdate', () => {
+  bar.style.setProperty('--p', audio.duration ? audio.currentTime / audio.duration : 0); // trait de progression du mini-lecteur
   if (dragging) return;
   seek.value = Math.floor(audio.currentTime);
   seekText(audio.currentTime);
@@ -660,7 +674,11 @@ async function addToPlaylist(song) {
   const list = $('#pick-list');
   const all = playlists.playlist ?? [];
   list.replaceChildren(...all.map(p => h('button', { value: p.id }, icon('playlist'), p.name)));
-  if (!list.children.length) list.append(h('p', { textContent: 'Aucune playlist : crée-en une dans l’onglet Playlists.' }));
+  // Nouvelle playlist créée avec ce titre dedans (Entrée = « Créer », pas le premier bouton du formulaire)
+  const create = h('button', { value: '__new__', className: 'primary' }, icon('plus'), 'Créer');
+  const name = h('input', { name: 'new', placeholder: 'Nouvelle playlist', autocomplete: 'off', ariaLabel: 'Nom de la nouvelle playlist',
+    onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); create.click(); } } });
+  list.append(h('div', { className: 'pick-new' }, name, create));
   $('#pick-title').textContent = 'Ajouter à la playlist :';
   const dlg = $('#pick');
   dlg.returnValue = '';
@@ -668,6 +686,12 @@ async function addToPlaylist(song) {
   dlg.onclose = async () => {
     if (!dlg.returnValue) return;
     try {
+      if (dlg.returnValue === '__new__') {
+        const n = name.value.trim();
+        if (!n) return toast('Donne un nom à la playlist');
+        await api('createPlaylist', { name: n, songId: song.id });
+        return toast(`Playlist « ${n} » créée avec ce titre`);
+      }
       await api('updatePlaylist', { playlistId: dlg.returnValue, songIdToAdd: song.id });
       toast(`Ajouté à « ${all.find(p => p.id === dlg.returnValue)?.name} »`);
     } catch (e) { toast(`Échec : ${e.message}`); }
@@ -698,9 +722,9 @@ const toggleMenu = (btn, open) => {
 };
 // Un seul bouton « Modifier » qui ouvre un menu (popover natif : Échap et clic extérieur le ferment)
 // items : [icône, libellé, action, désactivé?, classe ('danger' : action destructrice)] ; label : nom accessible si le bouton n'est qu'une icône (lignes de titres)
-function editMenu(items, { label } = {}) {
-  const btn = h('button', { type: 'button', ariaHasPopup: 'menu', ariaExpanded: 'false', ...(label && { className: 'icon', title: 'Modifier…', ariaLabel: label }) },
-    icon('settings'), label ? '' : 'Modifier…');
+function editMenu(items, { label, iconName = 'settings', tip = 'Modifier…' } = {}) {
+  const btn = h('button', { type: 'button', ariaHasPopup: 'menu', ariaExpanded: 'false', ...(label && { className: 'icon', title: tip, ariaLabel: label }) },
+    icon(iconName), label ? '' : 'Modifier…');
   toggleMenu(btn, () => {
     // Menu créé à l'ouverture et retiré à la fermeture : rien de plus dans le DOM pour chaque ligne de la liste
     const menu = h('div', { className: 'edit-menu', popover: 'auto', role: 'menu' },
@@ -974,11 +998,10 @@ async function moodWheel() {
   wheel.innerHTML = ringSvg(); // SVG construit ici, à partir des constantes MOODS
   const segs = [...wheel.querySelectorAll('.seg')], hubName = wheel.querySelector('.hub-name'), hubSub = wheel.querySelector('.hub-sub');
   const result = h('p', { className: 'mood-result', ariaLive: 'polite', textContent: 'Chargement de ta bibliothèque…' });
-  const go = h('button', { className: 'primary', disabled: true, textContent: 'Lancer' });
   // Quitter le mood en cours : la musique continue, seul l'indicateur disparaît
   const none = h('button', { textContent: 'Sans mood', hidden: !mood, onclick: () => { setMood(null); toast('Plus de mood en cours'); dlg.close(); } });
   dlg.append(h('h2', { textContent: 'Ton mood' }), wheel, result,
-    h('div', { className: 'mood-acts' }, go, none, h('button', { textContent: 'Fermer', onclick: () => dlg.close() })));
+    h('div', { className: 'mood-acts' }, none, h('button', { textContent: 'Fermer', onclick: () => dlg.close() })));
   document.body.append(dlg);
   dlg.addEventListener('close', () => dlg.remove());
   dlg.showModal();
@@ -993,18 +1016,11 @@ async function moodWheel() {
     if (!counts[i]) { g.classList.add('empty'); g.setAttribute('aria-disabled', 'true'); }
   });
   if (!counts.some(Boolean)) { result.textContent = 'Aucun titre n’a encore de genre : lance « Détecter les genres » dans les Réglages.'; return; }
-  result.textContent = 'Choisis ton mood sur le cercle.';
+  result.textContent = 'Touche un mood pour le lancer.';
 
-  const select = i => {
+  // Un clic sur un mood le lance tout de suite ; launch = false : simple affichage du mood en cours à l'ouverture
+  const select = (i, launch = true) => {
     if (!counts[i]) return toast(`Pas encore de titre ${MOODS[i].name}`);
-    if (chosen === i) { // re-clic sur le mood choisi : on le désélectionne
-      chosen = null; go.disabled = true;
-      segs.forEach(g => { g.classList.remove('on'); g.setAttribute('aria-checked', 'false'); });
-      wheel.querySelector('.hub-ico').innerHTML = '';
-      hubName.textContent = 'Ton mood'; hubSub.textContent = 'au choix';
-      result.textContent = 'Choisis ton mood sur le cercle.';
-      return;
-    }
     chosen = i;
     segs.forEach((g, k) => { g.classList.toggle('on', k === i); g.setAttribute('aria-checked', k === i); });
     hubName.textContent = MOODS[i].name;
@@ -1012,7 +1028,7 @@ async function moodWheel() {
     hubSub.textContent = plural(counts[i], 'titre');
     // À l'écran, nom et nombre de titres sont au centre ; les lecteurs d'écran les entendent ici (aria-live)
     result.replaceChildren(h('span', { className: 'sr-only', textContent: `${MOODS[i].name}, ${plural(counts[i], 'titre')}. ` }), 'Lecture en aléatoire');
-    go.disabled = false;
+    if (launch) play();
   };
   segs.forEach((g, i) => {
     g.addEventListener('click', () => select(i));
@@ -1025,14 +1041,14 @@ async function moodWheel() {
     });
   });
   const cur = MOODS.findIndex(m => m.name === mood);
-  if (cur >= 0 && counts[cur]) select(cur); // mood en cours déjà sélectionné
-  go.onclick = () => {
+  if (cur >= 0 && counts[cur]) select(cur, false); // mood en cours déjà sélectionné
+  function play() {
     const list = shuffled(pool(chosen));
     playList(list, 0, { mood: MOODS[chosen].name });
     renCheer(MOODS[chosen].name);
     toast(`Mood ${MOODS[chosen].name} : ${plural(list.length, 'titre')} en aléatoire`);
     dlg.close();
-  };
+  }
 }
 
 // Lit un flux SSE de ytdl_server.py : onEvent(event, data) pour chaque message
@@ -1195,18 +1211,23 @@ function songList(songs, { onPlay = i => playList(songs, i), onRemove, onMove, o
       h('span', { className: 'sub', textContent: s.artist ?? '' })),
     h('span', { className: 'd' }, qBadge(s), fmt(s.duration)),
     h('span', { className: 'acts' }, !minimal && [
-      h('button', { className: 'icon', title: 'Ajouter à la file', ariaLabel: `Ajouter ${s.title} à la file`, onclick: () => enqueue(s) }, icon('plus')),
-      h('button', { className: 'icon', title: 'Ajouter à une playlist', ariaLabel: `Ajouter ${s.title} à une playlist`, onclick: () => addToPlaylist(s) }, icon('playlist-add')),
+      h('button', { className: 'icon row-add', title: 'Ajouter à la file', ariaLabel: `Ajouter ${s.title} à la file`, onclick: () => enqueue(s) }, icon('plus')),
+      h('button', { className: 'icon row-add', title: 'Ajouter à une playlist', ariaLabel: `Ajouter ${s.title} à une playlist`, onclick: () => addToPlaylist(s) }, icon('playlist-add')),
       editMenu([
-        ['artist', 'L’artiste', () => changeArtist([s])],
-        ['genre', s.genre ? `Le genre (${s.genre})` : 'Le genre', () => changeGenre([s])],
-        ['image', 'L’image', () => changeImage([s.title, s.artist].filter(Boolean).join(" – "), img => saveSongImage(s, img))],
+        // Sur téléphone, les deux boutons d'ajout sont masqués (place du titre) : on les retrouve ici
+        ...(matchMedia('(max-width: 700px)').matches ? [
+          ['plus', 'Ajouter à la file', () => enqueue(s)],
+          ['playlist-add', 'Ajouter à une playlist', () => addToPlaylist(s)],
+          ...(onRemove ? [['close', 'Retirer de la playlist', () => onRemove(i)]] : [])] : []),
+        ['artist', 'Modifier l’artiste', () => changeArtist([s])],
+        ['genre', s.genre ? `Modifier le genre (${s.genre})` : 'Modifier le genre', () => changeGenre([s])],
+        ['image', 'Modifier l’image', () => changeImage([s.title, s.artist].filter(Boolean).join(" – "), img => saveSongImage(s, img))],
         ['close', 'Supprimer le titre', () => deleteSong(s), false, 'danger']],
-        { label: `Modifier ou supprimer ${s.title}` })],
+        { label: `Actions pour ${s.title}`, iconName: 'more', tip: 'Plus d’actions' })],
       // Monter / descendre : sur écran tactile, où le glisser-déposer ne fonctionne pas bien (affichés par style.css)
       onMove && i > 0 && h('button', { className: 'icon mv', title: 'Monter', ariaLabel: `Monter ${s.title}`, onclick: () => onMove(i, i - 1) }, icon('up')),
       onMove && i < songs.length - 1 && h('button', { className: 'icon mv', title: 'Descendre', ariaLabel: `Descendre ${s.title}`, onclick: () => onMove(i, i + 1) }, icon('down')),
-      onRemove && h('button', { className: 'icon', title: 'Retirer', ariaLabel: `Retirer ${s.title}`, onclick: () => onRemove(i) }, icon('close')),
+      onRemove && h('button', { className: 'icon row-remove', title: 'Retirer', ariaLabel: `Retirer ${s.title}`, onclick: () => onRemove(i) }, icon('close')),
       // Recherche depuis une playlist : + ajoute le titre, grisé s'il y est déjà
       onAdd && h('button', { className: 'icon add-to', disabled: isIn?.(s), title: isIn?.(s) ? 'Déjà dans la playlist' : 'Ajouter à la playlist',
         ariaLabel: `Ajouter ${s.title} à la playlist`, onclick: e => onAdd(s, e.currentTarget) }, icon('plus'))),
@@ -1410,6 +1431,8 @@ async function applyScene() {
     if (svg) {
       const layer = h('div', { className: 'scene-layer' });
       layer.innerHTML = svg;
+      // Couleur du haut du ciel : remplit l'écran au-dessus du décor quand il n'occupe pas toute la hauteur (Zen sur téléphone)
+      layer.style.background = layer.querySelector('rect')?.getAttribute('fill') ?? '';
       box.append(layer);
       requestAnimationFrame(() => requestAnimationFrame(() => layer.classList.add('in')));
     }
@@ -1556,10 +1579,10 @@ const views = {
       h('header', { className: 'home-hero' }, h('div', {},
         h('h1', {}, greeting(), localStorage.getItem('zaza.name') ? ` ${localStorage.getItem('zaza.name')}` : '', h('span', { className: 'dot', textContent: '.' })),
         h('p', {},
-          new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }).replace(/^./, c => c.toUpperCase()),
+          h('span', { className: 'hero-date', textContent: new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }).replace(/^./, c => c.toUpperCase()) }),
           // Reprendre là où on s'était arrêté : le dernier titre lancé, suivi du reste de l'historique
-          again[0] && [' · ', h('button', { type: 'button', className: 'resume', onclick: () => playList(again, 0) },
-            icon('play'), 'Reprendre ', h('strong', { textContent: again[0].title }), again[0].artist ? ` — ${again[0].artist}` : '')],
+          again[0] && [h('span', { className: 'hero-sep', textContent: ' · ' }), h('button', { type: 'button', className: 'resume', onclick: () => playList(again, 0) },
+            icon('play'), 'Reprendre ', h('strong', { textContent: again[0].title }), again[0].artist ? h('span', { className: 'resume-artist', textContent: ` — ${again[0].artist}` }) : '')],
           // Roulette des moods, sur la ligne de « Reprendre »
           h('button', { type: 'button', className: `mood-btn${mood ? ' active' : ''}`, title: mood ? `Mood en cours : ${mood}` : 'Choisir un mood', ariaLabel: mood ? `Mood en cours : ${mood}. Modifier le mood` : 'Choisir un mood', onclick: moodWheel }, icon('mood')))),
         weatherWidget()),
@@ -1620,12 +1643,19 @@ const views = {
       h('form', { className: 'inline-form', onsubmit: e => {
         e.preventDefault();
         const name = e.target.name.value.trim();
-        if (name) attempt(async () => { await api('createPlaylist', { name }); toast(`Playlist « ${name} » créée`); route(); });
+        if (!name) return;
+        if ((playlists.playlist ?? []).some(p => p.name.toLowerCase() === name.toLowerCase())) return toast(`Une playlist « ${name} » existe déjà`);
+        // Créée : on l'ouvre directement, recherche « Ajouter des titres » dépliée pour la remplir
+        attempt(async () => {
+          const r = await api('createPlaylist', { name });
+          toast(`Playlist « ${name} » créée`);
+          if (r.playlist?.id) { justCreated = r.playlist.id; location.hash = `#/playlist/${r.playlist.id}`; } else route();
+        });
       } },
         h('label', { className: 'sr-only', htmlFor: 'new-pl', textContent: 'Nom de la nouvelle playlist' }),
         h('input', { id: 'new-pl', name: 'name', required: true, placeholder: 'Nom de la nouvelle playlist', autocomplete: 'off' }),
         h('button', { type: 'submit' }, icon('plus'), 'Créer')),
-      h('h2', { textContent: 'Mes playlists' }),
+      h('h2', { className: 'pl-heading', textContent: 'Mes playlists' }),
       grid((playlists.playlist ?? []).map(p => card(`#/playlist/${p.id}`, p, p.name, plural(p.songCount, 'titre'))))];
   },
   async playlist(id) {
@@ -1636,6 +1666,7 @@ const views = {
     const draw = () => {
       sub.textContent = `${plural(songs.length, 'titre')} · ${fmtTotal(playlist.duration)}`;
       play.disabled = !songs.length;
+      if (!songs.length) return listBox.replaceChildren(h('p', { className: 'empty', textContent: 'Playlist vide : cherche des titres ci-dessus pour la remplir.' }));
       listBox.replaceChildren(songList(songs, { numbered: false, onRemove: i => attempt(async () => {
         await api('updatePlaylist', { playlistId: id, songIndexToRemove: i });
         toast(`Retiré : ${songs[i].title}`);
@@ -1666,8 +1697,13 @@ const views = {
         markPlaying();
       } catch (e) { if (my === seq) found.replaceChildren(h('p', { className: 'error', textContent: `Erreur : ${e.message}` })); }
     };
-    const addBox = h('section', { className: 'pl-add' },
-      h('h2', { textContent: 'Ajouter des titres' }),
+    // Ouverte sur ordinateur ; repliée sur téléphone pour que la playlist passe en premier
+    // Nouvelle ou vide : recherche dépliée (et curseur dedans si on vient de la créer)
+    const fresh = justCreated === id; justCreated = null;
+    if (fresh) setTimeout(() => addBox.querySelector('input').focus(), 300);
+    const addBox = h('details', { className: 'pl-add', open: !matchMedia('(max-width: 700px)').matches || !songs.length,
+        ontoggle: e => { if (e.target.open) e.target.querySelector('input').focus(); } },
+      h('summary', {}, h('h2', { textContent: 'Ajouter des titres' })),
       h('input', { type: 'search', className: 'searchbox', placeholder: 'Rechercher un titre ou un artiste…', ariaLabel: 'Rechercher des titres à ajouter',
         autocomplete: 'off', oninput: e => { clearTimeout(timer); const v = e.target.value.trim(); timer = setTimeout(() => search(v), 250); } }),
       found);
@@ -1935,7 +1971,7 @@ const views = {
         h('label', { htmlFor: 'yt-key', textContent: 'Clé d’accès (affichée au lancement de ytdl_server.py)' }),
         h('input', { id: 'yt-key', name: 'key', type: 'password', autocomplete: 'off', value: ytKey() }),
         h('button', { type: 'submit', textContent: 'Enregistrer' })),
-      (() => {
+      ...(() => { // déplié : la vue ne prend qu'un niveau de liste
         const info = h('p', { className: 'muted', textContent: 'Sauvegardes : …' });
         const show = ({ backups, dir }) => {
           const last = backups.at(-1)?.match(/(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/);
@@ -2103,15 +2139,32 @@ const views = {
     const SC_LOGO = pixLogo(['.........oooo...', '.......oooooooo.', '....o.ooooooooo.', '..o.o.oooooooooo', 'o.o.o.oooooooooo', 'o.o.o.oooooooooo', 'o.o.o.oooooooooo', '..o.o..oooooooo.'],
       { o: '#FF5500' });
     let source = 'yt';
-    const tabYt = h('button', { type: 'button', className: 'yt-tab active', textContent: 'YouTube',
-      onclick: () => { source = 'yt'; tabYt.classList.add('active'); tabSc.classList.remove('active'); } });
-    const tabSc = h('button', { type: 'button', className: 'yt-tab', textContent: 'SoundCloud',
-      onclick: () => { source = 'sc'; tabSc.classList.add('active'); tabYt.classList.remove('active'); } });
+    // Aide affichée tant qu'aucune recherche n'a eu lieu (les résultats la remplacent)
+    const tip = (strong, text) => h('li', {}, h('strong', { textContent: strong }), text);
+    const HINTS = {
+      yt: [tip('Un titre ou un artiste', ' : choisis les morceaux à importer un par un'),
+        tip('Un lien de playlist YouTube', ' : importe toute la playlist'),
+        tip('Un lien d’artiste YouTube Music', ' : toute sa discographie, album par album')],
+      sc: [tip('Un titre ou un artiste', ' : choisis les morceaux à importer un par un'),
+        tip('Un lien SoundCloud', ' : importe le titre ou la playlist')],
+    };
+    const hint = h('ul', { className: 'yt-hint' });
+    const setSource = src => {
+      source = src;
+      tabYt.classList.toggle('active', src === 'yt'); tabSc.classList.toggle('active', src === 'sc');
+      tabYt.ariaPressed = src === 'yt'; tabSc.ariaPressed = src === 'sc';
+      searchInp.placeholder = src === 'yt' ? 'Titre, artiste ou lien YouTube…' : 'Titre, artiste ou lien SoundCloud…';
+      hint.replaceChildren(...HINTS[src]);
+    };
+    const tabYt = h('button', { type: 'button', className: 'yt-tab active', textContent: 'YouTube', onclick: () => setSource('yt') });
+    const tabSc = h('button', { type: 'button', className: 'yt-tab', textContent: 'SoundCloud', onclick: () => setSource('sc') });
     tabYt.prepend(YT_LOGO); tabSc.prepend(SC_LOGO);
 
     // Recherche
-    const searchInp = h('input', { type: 'search', className: 'searchbox', placeholder: 'Titre, artiste, lien de playlist ou d’artiste YouTube Music…', enterKeyHint: 'search' });
-    const searchBtn = h('button', { textContent: 'Rechercher' });
+    const searchInp = h('input', { type: 'search', className: 'searchbox', ariaLabel: 'Titre, artiste ou lien à importer', enterKeyHint: 'search' });
+    const searchBtn = h('button', { className: 'primary', ariaLabel: 'Rechercher' }, icon('search'), h('span', { textContent: 'Rechercher' }));
+    setSource('yt');
+    results.append(hint);
     // Cartes de résultats (recherche ou chaîne) ; title : en-tête de la liste d'une chaîne, avec retour
     let lastSearch = null;
     const showVideos = (all, title, { back: backBtn, all: allBtn } = {}) => {
@@ -2235,14 +2288,14 @@ const views = {
   },
 };
 
-let routeSeq = 0, lastHash = '';
+let routeSeq = 0, lastHash = '', justCreated = null;
 async function route() {
   const [name, ...rest] = location.hash.replace(/^#\//, '').split('/');
   const fn = views[name];
   if (!fn) { location.hash = '#/home'; return; }
   for (const a of document.querySelectorAll('#nav a')) a.removeAttribute('aria-current');
   document.querySelector(`#nav a[href="#/${name}"]`)?.setAttribute('aria-current', 'page');
-  const seq = ++routeSeq, newPage = location.hash !== lastHash;
+  const seq = ++routeSeq, newPage = location.hash !== lastHash, cameFromApp = !!lastHash;
   lastHash = location.hash;
   // Squelette seulement si le chargement dure : évite un clignotement quand la réponse est immédiate.
   const slow = newPage && setTimeout(() => seq === routeSeq && view.replaceChildren(
@@ -2251,6 +2304,11 @@ async function route() {
   try {
     const nodes = await fn(decodeURIComponent(rest.join('/')));
     if (seq === routeSeq) {
+      // Sous-page (artiste, album, playlist… : pas d'onglet) : bouton retour, affiché sur téléphone seulement
+      const tab = document.querySelector(`#nav a[href="#/${name}"]`);
+      const up = { artist: 'artists', album: 'artists', playlist: 'playlists' }[name] ?? 'home';
+      if (!tab) nodes.unshift(h('button', { type: 'button', className: 'icon back-btn', ariaLabel: 'Retour', title: 'Retour',
+        onclick: () => cameFromApp ? history.back() : (location.hash = `#/${up}`) }, icon('back')));
       view.replaceChildren(...nodes);
       markPlaying();
       if (newPage) {

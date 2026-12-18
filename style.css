@@ -349,6 +349,7 @@ button.primary.play-round:disabled { transform: none; box-shadow: none; filter: 
 #np-title, #np-artist { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #np-title { font-size: 1rem; letter-spacing: .02em; }
 #np-artist { color: var(--deck-dim); font-size: .85rem; }
+#np-close { display: none; } /* bouton du lecteur plein écran (téléphone) */
 #np-cover-link { flex: none; line-height: 0; border-radius: var(--radius-sm); }
 a#np-artist { display: block; }
 a#np-artist[href]:hover { color: var(--deck-fg); text-decoration: underline; }
@@ -403,6 +404,8 @@ input[type="range"] { accent-color: var(--accent); padding: 0; background: none;
 .pl-add { margin-bottom: 2rem; }
 .pl-add > div:not(:empty) { margin-bottom: 1rem; padding-bottom: 1rem; border-bottom: 1px solid var(--line); } /* résultats séparés de la playlist */
 .pl-add h2 { margin: 0 0 .8rem; }
+.pl-add summary { list-style: none; cursor: pointer; width: max-content; }
+.pl-add summary::-webkit-details-marker { display: none; }
 .pl-add .searchbox { margin-bottom: 1rem; }
 .tracks .add-to:not(:disabled) { color: var(--accent); }
 /* Menu « Changer… » (page artiste) */
@@ -505,6 +508,8 @@ dialog::backdrop { background: var(--scrim); }
 .pin-grid button { padding: 0; min-height: 0; aspect-ratio: 1; overflow: hidden; border-radius: var(--radius-sm); }
 .pin-grid img { width: 100%; height: 100%; object-fit: cover; }
 .inline-form label { flex-basis: 100%; }
+.pick-new { display: flex; gap: .4rem; margin-top: .6rem; padding-top: .6rem; border-top: 1px solid var(--line); }
+.pick-new input { flex: 1; min-width: 0; }
 .img-acts { display: flex; gap: .5rem; justify-content: flex-end; }
 
 /* ---------- Toast ---------- */
@@ -642,6 +647,8 @@ button.hb-label:hover span:first-child { color: var(--accent); }
   #seek { min-height: var(--tap); margin-block: -10px; } /* zone tactile de 44 px, encombrement visuel inchangé */
 }
 
+.back-btn { display: none; } /* retour : téléphone seulement (le menu latéral suffit sur ordinateur) */
+
 /* ---------- Mobile : onglets en bas, platine compacte ---------- */
 @media (max-width: 700px) {
   #app { grid-template: "main" 1fr "bar" auto "side" auto / 1fr; gap: 0; padding: 0; }
@@ -652,27 +659,147 @@ button.hb-label:hover span:first-child { color: var(--accent); }
   #nav a svg { width: var(--icon); height: var(--icon); }
   #nav a { flex: 1; flex-direction: column; justify-content: center; gap: .15rem; padding: .4rem 0; font-size: .68rem; letter-spacing: .02em; }
   main { padding: 1.2rem 1rem 1.6rem; padding-top: max(1.2rem, env(safe-area-inset-top)); }
-  .hero { flex-direction: column; align-items: flex-start; gap: 1.2rem; }
-  .hero img { width: 168px; height: 168px; }
+  /* En-tête artiste / album / playlist : centré, image un peu plus petite */
+  .hero { flex-direction: column; align-items: center; gap: 1rem; margin-bottom: 1.6rem; text-align: center; }
+  .hero img { width: 156px; height: 156px; }
+  .hero > div { width: 100%; min-width: 0; }
+  .hero h1 { font-size: 2rem; overflow-wrap: anywhere; }
+  .hero p { margin-bottom: 1rem; }
+  .hero .actions { justify-content: center; }
+  /* Liste d'artistes : trois par ligne, le nom seul (« Artiste » sous chaque nom n'apprend rien ici) */
+  .grid:has(> .card.round) { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.1rem .8rem; }
+  .grid > .card.round { align-items: center; text-align: center; }
+  .grid > .card.round img { margin-bottom: .45rem; }
+  .grid > .card.round strong { max-width: 100%; font-size: .85rem; }
+  .grid > .card.round span { display: none; }
+  /* Playlists : le titre de page suffit ; dans une playlist, « Ajouter des titres » devient un bouton qui déplie la recherche */
+  .pl-heading { display: none; }
+  .pl-add { margin-bottom: 1.2rem; }
+  .pl-add summary { margin: 0 auto; }
+  .pl-add summary h2 { display: inline-flex; align-items: center; gap: .45rem; margin: 0; padding: .55rem 1.1rem; border-radius: 999px; background: var(--surface-2); font-size: .95rem; letter-spacing: .02em; }
+  .pl-add summary h2::before { content: "+"; width: auto; height: auto; margin: 0; background: none; vertical-align: 0; color: var(--accent); font-size: 1.2rem; line-height: 1; }
+  .pl-add[open] summary { margin-bottom: .8rem; }
+  .pl-add[open] summary h2::before { content: "−"; }
+  .tracks .acts:has([aria-haspopup]) .row-remove { display: none; }
+  .back-btn { display: grid; width: var(--tap); justify-self: start; align-self: flex-start; margin: -.4rem auto .2rem -.5rem; color: var(--fg); background: #14141680; }
+  .back-btn svg { width: 26px; height: 26px; } /* « Retirer » passe dans le menu « … » (la file garde son ✕) */
+  /* Accueil : la date et le mood sur une ligne, « Reprendre » dessous sur toute la largeur, sans jamais déborder */
+  .home-hero { margin-bottom: 1.4rem; }
+  .home-hero > div { min-width: 0; width: 100%; }
+  .home-hero p { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem .6rem; }
+  .home-hero .hero-sep, .resume-artist { display: none; }
+  .home-hero .mood-btn { grid-column: 2; grid-row: 1; margin: 0; }
+  .resume { grid-column: 1 / -1; grid-row: 2; justify-self: start; max-width: 100%; min-width: 0; }
+  .resume strong { max-width: none; min-width: 0; }
+  .home-hero .weather { width: 100%; box-sizing: border-box; }
+
+  /* Fond de scène plus couvrant sous le contenu : les listes restent lisibles par-dessus la pluie, la neige… */
+  /* Scène météo : bandeau 16:9 en haut de l'écran (en portrait, la remplir entière la zoomait ×4),
+     le contenu défile ensuite sur un fond sombre (background-attachment: local suit le défilement) */
+  #app:not(.zen) #scene svg { height: 82vw; } /* bandeau plus haut : un peu rogné sur les côtés */
+  #app.zen #scene svg { position: absolute; bottom: 0; height: 52%; } /* Zen : décor en bas, moins zoomé ; le ciel continue au-dessus */
+  /* Zen sur téléphone, façon écran verrouillé : horloge dans le ciel, mini-lecteur flottant, sortie en haut à droite */
+  #app.zen #zen-clock { place-self: start center; margin-top: max(16vh, calc(env(safe-area-inset-top) + 5rem)); }
+  #app.zen .bar:not(.open) { grid-template: "np btns" auto / minmax(0, 1fr) auto; margin: 0 .8rem max(.8rem, env(safe-area-inset-bottom));
+    padding: .5rem .5rem .5rem .6rem; border: 1px solid #ffffff14; border-radius: 1.1rem; background: #0e0f18d0; } /* pas de backdrop-filter : il piégerait les boutons « fixed » de .extra */
+  #app.zen .bar:not(.open) .extra { display: flex; position: fixed; top: max(.8rem, env(safe-area-inset-top)); right: .6rem; gap: .2rem; }
+  #app.zen .bar:not(.open) .extra > :not(#zen-btn, #lyrics-btn) { display: none; }
+  #app.zen .bar:not(.open) .extra .icon { background: #0e0f1880; color: #f4f1ea; }
+  #app.zen .side { display: none; } /* téléphone : pas de Ren en Zen */
+  #app.has-scene main { background: linear-gradient(180deg, #14141600 0, #1414161a 45vw, #141416f2 82vw) local; }
+  #app.scene-day main { background: linear-gradient(180deg, #14141626 0, #14141647 45vw, #141416f2 82vw) local; }
+  #app.has-scene main :is(h1, .home-hero p, .hero p) { text-shadow: 0 1px 3px #000c, 0 0 12px #0008; } /* lisible sur un ciel clair */
+
+  /* Titres : deux boutons « Lecture » et « Aléatoire » côte à côte, la recherche dessous */
+  .list-tools { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+  .list-tools .searchbox { grid-column: 1 / -1; grid-row: 2; max-width: none; font-size: 1rem; }
+  .list-tools :is(button.primary.play-round, .shuffle-round) { width: auto; height: 2.75rem; border-radius: 999px; gap: .45rem; font: inherit; font-size: .95rem; letter-spacing: .02em; transform: none; }
+  .list-tools :is(button.primary.play-round, .shuffle-round) svg { width: 18px; height: 18px; margin: 0; }
+  .list-tools button.primary.play-round::after { content: "Lecture"; }
+  .list-tools .shuffle-round { background: var(--surface-2); border: 0; }
+  .list-tools .shuffle-round::after { content: "Aléatoire"; color: var(--fg); }
   :root { --card-w: 140px; }
   .grid { gap: 1.2rem .8rem; }
   h2 { margin-top: 2rem; }
 
-  /* Platine : pochette + titre | lecture, suivant — progression | file, Zen, sortie en dessous */
-  .bar { grid-template-columns: 1fr auto; gap: .2rem .4rem; padding: .6rem .6rem .3rem; }
+  /* Mini-lecteur : une ligne (pochette, titre, lecture, suivant), la progression en trait rose au-dessus */
+  .bar { grid-template: "np btns" auto / minmax(0, 1fr) auto; gap: .5rem; padding: .45rem .5rem .45rem .6rem; border-top: 1px solid var(--deck-line); }
+  .bar::before { right: auto; width: calc(var(--p, 0) * 100%); height: 2px; background: var(--accent); }
+  .bar:has(#np-cover-link[hidden]) { display: none; } /* rien de chargé : pas de lecteur vide */
+  .np { grid-area: np; cursor: pointer; }
   .ctl { display: contents; }
-  .btns { grid-column: 2; grid-row: 1; gap: 0; }
-  .btns::after { display: none; } /* pas de centrage à équilibrer sur mobile : on garde la place */
-  #prev, #vol, #t-cur, #t-dur, #np-quality, #shuffle-btn { display: none; } /* place pour le titre ; l'aléatoire reste en haut de Titres */
-  .extra { grid-column: 2; grid-row: 2; gap: 0; } /* les boutons sous la lecture : le titre garde toute la ligne */
-  .seek { grid-column: 1; grid-row: 2; }
+  .btns { grid-area: btns; gap: 0; }
+  .btns::after { display: none; }
+  .seek, .extra, #prev, #shuffle-btn, #np-close { display: none; }
   #np-cover { width: 44px; height: 44px; }
+  #np-title { font-size: .95rem; }
+  #np-artist { font-size: .8rem; }
+
+  /* Lecteur plein écran (toucher le mini-lecteur) */
+  .bar.open {
+    position: fixed; inset: 0; z-index: 40; overflow-y: auto; border: 0;
+    grid-template: "close" auto "np" 1fr "seek" auto "btns" auto "extra" auto / minmax(0, 1fr);
+    gap: 1.2rem; padding: max(.8rem, env(safe-area-inset-top)) 1.5rem max(1.6rem, env(safe-area-inset-bottom));
+    background: linear-gradient(180deg, var(--surface) 0%, var(--deck) 60%);
+  }
+  .bar.open::before { display: none; }
+  .bar.open #np-close { display: grid; grid-area: close; justify-self: start; margin-left: -.6rem; }
+  .bar.open .np { flex-direction: column; justify-content: center; align-items: stretch; gap: 1.4rem; cursor: auto; }
+  .bar.open #np-cover-link { align-self: center; }
+  .bar.open #np-cover { width: min(80vw, 22rem); height: min(80vw, 22rem); border-radius: var(--radius-card); box-shadow: 0 18px 50px #0008; }
+  .bar.open .np-text { text-align: left; }
+  .bar.open #np-title { font-size: 1.35rem; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .bar.open #np-artist { font-size: 1rem; margin-top: .2rem; }
+  .bar.open #np-quality { display: inline-flex; margin-top: .4rem; }
+  .bar.open .seek { display: flex; grid-area: seek; }
+  .bar.open #t-cur, .bar.open #t-dur { display: inline; }
+  .bar.open .btns { justify-content: space-between; width: 100%; max-width: 22rem; justify-self: center; }
+  .bar.open #prev, .bar.open #shuffle-btn { display: grid; }
+  .bar.open #play { width: 4.2rem; height: 4.2rem; }
+  .bar.open #play svg { width: 30px; height: 30px; }
+  .bar.open .extra { display: flex; grid-area: extra; justify-self: center; justify-content: center; gap: .6rem; }
+  .bar.open .extra #np-mood:not([hidden]) { display: grid; }
+  .bar.open #vol { display: none; } /* iPhone : le volume se règle avec les boutons du téléphone */
+  .bar.open .btns::after { display: block; } /* place vide à droite : le bouton lecture reste au centre */
+  .bar.open #np-close { color: var(--fg); }
+  /* Ouvert depuis le mode Zen : même lecteur plein écran, par-dessus le décor */
+  #app.zen .bar.open { z-index: 40; background: linear-gradient(180deg, var(--surface) 0%, var(--deck) 60%);
+    grid-template: "close" auto "np" 1fr "seek" auto "btns" auto "extra" auto / minmax(0, 1fr); }
+  #app.zen .bar.open .seek { display: flex; }
+  #app.zen .bar.open :is(#shuffle-btn, #queue-btn) { display: grid; }
+  #app.zen .bar.open .btns::after { display: block; }
   #toast { bottom: 10rem; }
   main { padding-bottom: .6rem; }
 
-  .tracks li { grid-template-columns: 2.5rem 1fr auto auto; gap: .4rem; padding: .1rem .2rem .1rem .5rem; }
+  .tracks li { grid-template-columns: 2.75rem 1fr auto auto; gap: .65rem; padding: .3rem .1rem .3rem .4rem; }
+  .tracks .row-add { display: none; } /* dans le menu « … » de la ligne : le titre garde sa place */
+  .tracks .acts { opacity: 1; }
+
+  /* Filtres de Titres : deux listes côte à côte, la case dessous */
+  .list-filters { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+  .list-filters select { width: 100%; min-width: 0; }
+  .list-filters .check { display: none; } /* « Jamais écoutés » : sur ordinateur seulement */
+  /* Statistiques : deux chiffres par ligne */
+  .stat-tiles { grid-template-columns: 1fr 1fr; gap: .5rem; }
+  .stat-tile { padding: .8rem .9rem; }
+  .stat-v { font-size: 1.5rem; }
+  /* Import : champ sur toute la largeur, bouton dessous */
+  /* Téléphone : champ et bouton loupe sur une ligne */
+  main .yt-form { gap: .5rem; }
+  main .yt-form input { min-width: 0; font-size: 1rem; }
+  main .yt-form button { width: 3.2rem; justify-content: center; padding: 0; }
+  main .yt-form button span { display: none; }
+  .yt-tabs { display: grid; grid-template-columns: 1fr 1fr; }
+  .yt-tab { justify-content: center; }
+  .yt-hint li { font-size: .92rem; }
+  /* Réglages : intitulé au-dessus, liste sur toute la largeur */
+  .scene-pick { flex-direction: column; align-items: stretch; gap: .35rem; }
+  .scene-pick select { width: 100%; }
+  .inline-form input { min-width: 0; }
+  .inline-form { margin-bottom: .6rem; }
+  main > button { display: block; width: 100%; margin: 0 0 .5rem; line-height: 1.3; } /* actions des Réglages : une par ligne, espacées */
   .tracks .n { display: none; }
-  .tracks .art { width: 2.5rem; height: 2.5rem; }
+  .tracks .art { width: 2.75rem; height: 2.75rem; }
 }
 
 /* ---------- Respect du réglage « réduire les animations » ---------- */
@@ -682,8 +809,13 @@ button.hb-label:hover span:first-child { color: var(--accent); }
 }
 
 /* ---------- Vue import YouTube ---------- */
-.yt-form { display: flex; gap: .6rem; margin-top: 1rem; }
-.yt-form input { flex: 1; }
+.yt-form { display: flex; gap: .6rem; margin-top: 1rem; max-width: 46rem; }
+.yt-form input { flex: 1; max-width: none; }
+.yt-form button { display: inline-flex; align-items: center; gap: .5rem; flex: none; }
+.yt-form button svg { width: 20px; height: 20px; }
+.yt-hint { grid-column: 1 / -1; list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .55rem; color: var(--dim); max-width: 46rem; }
+.yt-hint li { padding: .8rem 1rem; border-radius: var(--radius); background: #14141699; border: 1px solid var(--line); }
+.yt-hint strong { color: var(--fg); font-weight: 600; }
 .ytlog {
   margin-top: 1.2rem; padding: .8rem 1rem;
   background: var(--bg2, #0a0a0a); border: 1px solid var(--border, #2a2a2a);
