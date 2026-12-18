@@ -152,15 +152,33 @@ fn main() {
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(420.0, 600.0)
                 .visible(!hidden)
-                .theme(Some(tauri::Theme::Dark))
-                .initialization_script(&format!("window.__ZAZA_URL = {};", serde_json::to_string(&cfg.url)?));
+                .theme(Some(tauri::Theme::Dark));
             // Pas de barre de titre système : l'app web dessine la sienne (Windows) ;
             // sur Mac on garde les trois boutons de couleur, posés sur le contenu
             #[cfg(not(target_os = "macos"))]
             let builder = builder.decorations(false);
             #[cfg(target_os = "macos")]
             let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
-            builder.build()?;
+            let window = builder.build()?;
+
+            // Attend que l'adresse réponde, puis l'ouvre. Vérifié ici et non dans la page : sur Mac la page de
+            // chargement est en tauri://, qui n'a pas le droit d'interroger une adresse http:// autre que localhost.
+            let url = cfg.url.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(1)); // laisse la page de chargement s'afficher
+                let Ok(target) = tauri::Url::parse(&url) else {
+                    let _ = window.eval(&format!("zazaSlow({}, true)", serde_json::to_string(&url).unwrap_or_default()));
+                    return;
+                };
+                let addr = format!("{}:{}", target.host_str().unwrap_or("localhost"), target.port_or_known_default().unwrap_or(80));
+                for i in 0.. {
+                    let up = std::net::ToSocketAddrs::to_socket_addrs(&addr).map(|mut a| a.any(|a|
+                        std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_secs(2)).is_ok())).unwrap_or(false);
+                    if up { let _ = window.navigate(target); return; }
+                    if i == 30 { let _ = window.eval(&format!("zazaSlow({}, false)", serde_json::to_string(&url).unwrap_or_default())); }
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            });
 
             // Touches multimédia du clavier, même quand Zaza n'est pas au premier plan
             for key in [Code::MediaPlayPause, Code::MediaTrackNext, Code::MediaTrackPrevious] {
