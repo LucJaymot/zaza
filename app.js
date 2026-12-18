@@ -29,7 +29,21 @@ const cover = (item, size) => item.owner && /^https:\/\/\S+$/.test(item.comment 
   : apiUrl('getCoverArt', { id: item.coverArt || item.id, size });
 
 let mp3 = JSON.parse(localStorage.getItem('zaza.mobile') ?? String(matchMedia('(pointer: coarse)').matches));
-const streamUrl = id => apiUrl('stream', mp3 ? { id, format: 'mp3', maxBitRate: 192 } : { id });
+// Mode mobile : on ne convertit que ce qui vaut la peine. Un titre déjà compressé et léger (Opus/AAC/MP3 ≤ 320 kbit/s)
+// part tel quel si le navigateur sait le lire : le recompresser en MP3 perdrait encore en qualité, pour un débit plus gros.
+const LOSSY = { opus: 'audio/ogg; codecs=opus', ogg: 'audio/ogg; codecs=vorbis', mp3: 'audio/mpeg', m4a: 'audio/mp4; codecs=mp4a.40.2', aac: 'audio/aac' };
+const playsRaw = s => LOSSY[s.suffix] && (s.bitRate || 0) <= 320 && audio.canPlayType(LOSSY[s.suffix]) !== '';
+const streamUrl = s => apiUrl('stream', mp3 && !playsRaw(s) ? { id: s.id, format: 'mp3', maxBitRate: 192 } : { id: s.id });
+// Qualité réelle du fichier : « FLAC 24/96 » (sans perte) ou « OPUS 124 » (kbit/s)
+const LOSSLESS = new Set(['flac', 'wav', 'aiff', 'aif', 'alac', 'ape', 'wv', 'dsf', 'dff']);
+const quality = s => {
+  if (!s?.suffix) return null;
+  const fmtName = s.suffix.toUpperCase(), lossless = LOSSLESS.has(s.suffix) || (s.suffix === 'm4a' && (s.bitDepth || 0) > 0);
+  const khz = s.samplingRate ? +(s.samplingRate / 1000).toFixed(1) : null;
+  return { lossless, text: lossless ? `${fmtName}${s.bitDepth ? ` ${s.bitDepth}` : ''}${khz ? `${s.bitDepth ? '/' : ' '}${khz}` : ''}` : `${fmtName}${s.bitRate ? ` ${s.bitRate}` : ''}`,
+    title: [lossless ? 'Sans perte' : 'Compressé avec perte', s.bitRate && `${s.bitRate} kbit/s`, s.bitDepth && `${s.bitDepth} bits`, khz && `${khz} kHz`].filter(Boolean).join(' · ') };
+};
+const qBadge = s => { const q = quality(s); return q ? h('span', { className: `q-badge${q.lossless ? ' lossless' : ''}`, textContent: q.text, title: q.title }) : ''; };
 
 // ---------- Mini helper DOM (textContent partout : les tags des fichiers ne sont jamais interprétés en HTML) ----------
 function h(tag, props = {}, ...kids) {
@@ -100,6 +114,13 @@ async function attempt(fn) {
 
 // ytdl_server.py (import, tags, images, journal d'écoute) : adresse à changer lors du passage au VPS
 const YTDL = 'http://127.0.0.1:8001';
+// Clé du serveur d'outils (affichée au démarrage de ytdl_server.py), ajoutée à chaque appel vers lui
+const ytKey = () => localStorage.getItem('zaza.ytKey') ?? '';
+const ytImg = url => `${url}${url.includes('?') ? '&' : '?'}t=${encodeURIComponent(ytKey())}`; // une <img> ne peut pas envoyer d'en-tête
+const nativeFetch = window.fetch.bind(window);
+window.fetch = (url, opts = {}) => String(url).startsWith(YTDL)
+  ? nativeFetch(url, { ...opts, headers: { ...opts.headers, 'X-Zaza-Token': ytKey() } })
+  : nativeFetch(url, opts);
 
 // ---------- Lecteur + file d'attente ----------
 let queue = [], pos = -1;
@@ -224,12 +245,31 @@ async function syncPlays() {
 const recent = () => JSON.parse(localStorage.getItem('zaza.recent') || '[]');
 const remember = s => localStorage.setItem('zaza.recent', JSON.stringify([s, ...recent().filter(r => r.id !== s.id)].slice(0, 20)));
 
+// Enchaînement presque sans blanc : 30 s avant la fin, le titre suivant est téléchargé en mémoire
+// shortcut: reste un blanc de quelques dizaines de ms (démarrage du décodage) ; le vrai gapless demanderait Web Audio.
+let pre = null, blobUrl = null, prefetching = false;
+audio.addEventListener('timeupdate', () => {
+  const nxt = queue[pos + 1];
+  if (!nxt || prefetching || pre?.id === nxt.id || !(audio.duration - audio.currentTime < 30)) return;
+  prefetching = true;
+  fetch(streamUrl(nxt)).then(r => r.ok ? r.blob() : null).then(b => {
+    if (!b) return;
+    if (pre) URL.revokeObjectURL(pre.url);
+    pre = { id: nxt.id, url: URL.createObjectURL(b) };
+  }).catch(() => {}).finally(() => { prefetching = false; });
+});
 function load({ play = true, at = 0 } = {}) {
   const s = queue[pos];
   if (!s) return;
   if (play) remember(s);
   scrobbled = null;
-  audio.src = streamUrl(s.id);
+  // Titre suivant déjà téléchargé en mémoire (voir prefetch) : il démarre sans attendre le réseau
+  if (blobUrl && blobUrl !== pre?.url) URL.revokeObjectURL(blobUrl);
+  blobUrl = pre?.id === s.id ? pre.url : null;
+  if (blobUrl) pre = null;
+  audio.src = blobUrl ?? streamUrl(s);
+  showQuality(s);
+  replayGain(s);
   if (at) audio.addEventListener('loadedmetadata', () => { audio.currentTime = at; }, { once: true });
   if (play) audio.play().catch(() => {}); // iOS peut refuser l'autoplay : l'utilisateur relance avec ▶
   $('#np-title').textContent = s.title;
@@ -237,6 +277,7 @@ function load({ play = true, at = 0 } = {}) {
   setDance(danceFor(s));
   // La file (reprise de session, listes déjà affichées) peut garder un ancien genre : on relit le titre chez Navidrome
   api('getSong', { id: s.id }).then(({ song }) => {
+    if (queue[pos] === s) { Object.assign(s, song); replayGain(s); showQuality(s); } // valeurs à jour (ReplayGain calculé depuis)
     Object.assign(s, song);
     if (queue[pos] === s) setDance(danceFor(s));
   }).catch(() => {});
@@ -322,7 +363,7 @@ const outKind = label => {
   return 'pc';
 };
 const outBtn = $('#out-btn');
-let sinkId = localStorage.getItem('zaza.sink') || 'default';
+let sinkId = localStorage.getItem('zaza.sink') || 'default', outName = '';
 const showOut = (kind, label) => {
   outBtn.hidden = false;
   outBtn.dataset.kind = kind;
@@ -337,6 +378,7 @@ async function refreshOut() {
   const cur = list.find(d => d.deviceId === sinkId) ?? list.find(d => d.deviceId === 'default') ?? list[0];
   if (!cur?.label) return showOut('pc', 'Sortie audio : clique pour voir et choisir l’appareil');
   showOut(outKind(cleanName(cur)), `Sortie audio : ${cleanName(cur)}`);
+  outName = cleanName(cur); showQuality(queue[pos]);
 }
 async function setSink(id) {
   sinkId = id;
@@ -382,6 +424,7 @@ if (navigator.mediaDevices?.enumerateDevices && 'setSinkId' in HTMLMediaElement.
   audio.addEventListener('webkitplaybacktargetavailabilitychanged', e => { outBtn.hidden = e.availability !== 'available'; });
   audio.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', () => {
     const on = audio.webkitCurrentPlaybackTargetIsWireless;
+    outName = on ? 'AirPlay' : ''; showQuality(queue[pos]);
     outBtn.classList.toggle('active', on);
     outBtn.title = outBtn.ariaLabel = on ? 'AirPlay : en cours' : 'AirPlay';
   });
@@ -389,17 +432,113 @@ if (navigator.mediaDevices?.enumerateDevices && 'setSinkId' in HTMLMediaElement.
 }
 }
 
+// ---------- Audiophile : trajet du son, fiche technique, forme d'onde, spectre ----------
+const analyses = new Map(); // id → promesse de l'analyse (ytdl_server.py la calcule une fois et la garde)
+const getAnalysis = s => {
+  if (!s?.path) return Promise.reject(new Error('Chemin du fichier inconnu'));
+  if (!analyses.has(s.id)) {
+    const p = fetch(`${YTDL}/analysis?path=${encodeURIComponent(s.path)}`).then(async r => {
+      const j = await r.json().catch(() => ({ error: OLD_SERVER(r) }));
+      if (!r.ok) throw new Error(j.error);
+      return j;
+    });
+    p.catch(() => analyses.delete(s.id)); // échec : on réessaiera plus tard
+    analyses.set(s.id, p);
+  }
+  return analyses.get(s.id);
+};
+// Trajet du son, du fichier jusqu'à la sortie ; ok : rien n'y dégrade le signal
+function signalPath(s) {
+  const q = quality(s), raw = !mp3 || playsRaw(s);
+  const steps = [
+    { label: q?.text ?? 'Format inconnu', ok: !!q?.lossless, hint: q?.title ?? '' },
+    { label: raw ? 'tel quel' : 'converti en MP3 192', ok: raw, hint: raw ? 'Le fichier arrive sans conversion' : 'Navidrome le convertit (mode mobile) : perte de qualité' },
+    { label: rgDb != null ? `ReplayGain ${rgDb >= 0 ? '+' : ''}${rgDb.toFixed(1)} dB` : 'volume d’origine', ok: true, hint: 'Correction de volume pour homogénéiser les titres' },
+  ];
+  if (userVol < 1) steps.push({ label: `volume ${Math.round(userVol * 100)} %`, ok: false, hint: 'Baisser le volume dans l’app réduit un peu la précision : laisse 100 % et règle sur l’ampli' });
+  steps.push({ label: outName || 'sortie par défaut', ok: true, hint: 'Appareil de sortie' });
+  return { steps, ok: !!q?.lossless && raw, text: steps.map(x => x.label).join(' → ') };
+}
+function showQuality(s) {
+  const b = $('#np-quality');
+  b.hidden = !s;
+  if (!s) return;
+  const sp = signalPath(s);
+  b.replaceChildren(h('span', { className: `sig-dot${sp.ok ? ' ok' : ''}` }), qBadge(s));
+  b.title = `${sp.ok ? 'Trajet sans perte' : 'Trajet avec perte'} : ${sp.text}\nClic : fiche technique`;
+  b.ariaLabel = `Fiche technique. ${b.title}`;
+}
+$('#np-quality').onclick = () => techSheet(queue[pos]);
+const drLabel = dr => dr == null ? 'inconnue' : dr <= 7 ? 'compressée (loudness war)' : dr <= 11 ? 'correcte' : 'aérée';
+async function techSheet(s) {
+  if (!s) return;
+  const dlg = h('dialog', { className: 'tech-dlg' });
+  const sp = signalPath(s), body = h('div', { className: 'tech-body' }, h('p', { className: 'empty', textContent: 'Analyse du titre… (quelques secondes la première fois)' }));
+  dlg.append(
+    h('h2', { textContent: s.title }), h('p', { className: 'tech-sub', textContent: [s.artist, s.album && !unknownAlbum(s.album) ? s.album : ''].filter(Boolean).join(' · ') }),
+    h('div', { className: 'sig-path', role: 'list', ariaLabel: `Trajet du son : ${sp.text}` },
+      sp.steps.map((x, i) => [i ? h('span', { className: 'sig-arrow', ariaHidden: 'true', textContent: '→' }) : '',
+        h('span', { className: `sig-step${x.ok ? ' ok' : ''}`, role: 'listitem', title: x.hint, textContent: x.label })])),
+    body, h('div', { className: 'mood-acts' }, h('button', { textContent: 'Fermer', onclick: () => dlg.close() })));
+  document.body.append(dlg);
+  dlg.addEventListener('close', () => dlg.remove());
+  dlg.showModal();
+  try {
+    const a = await getAnalysis(s), nyq = a.sampleRate / 2;
+    const ticks = [0, 5000, 10000, 15000, 20000].filter(f => f < nyq).concat(nyq > 20000 ? [nyq] : []);
+    body.replaceChildren(
+      h('figure', { className: 'spectro' },
+        h('div', { className: 'spectro-img' },
+          h('img', { src: ytImg(`${YTDL}/spectrum?path=${encodeURIComponent(s.path)}`), alt: `Spectrogramme : contenu jusqu’à ${(a.cutoff / 1000).toFixed(1)} kHz` }),
+          h('span', { className: 'spectro-cut', style: `bottom:${(a.cutoff / nyq * 100).toFixed(1)}%`, textContent: `${(a.cutoff / 1000).toFixed(1)} kHz` }),
+          h('div', { className: 'spectro-axis', ariaHidden: 'true' }, ticks.map(f => h('span', { style: `bottom:${(f / nyq * 100).toFixed(1)}%`, textContent: f ? `${Math.round(f / 1000)}k` : '0' })))),
+        h('figcaption', { textContent: a.verdict ? `⚠ ${a.verdict}` : a.lossless ? 'Spectre complet : le fichier semble authentiquement sans perte.'
+          : `Compressé : aigus coupés vers ${(a.cutoff / 1000).toFixed(1)} kHz, normal pour ce format.` })),
+      h('dl', { className: 'tech-grid' },
+        h('dt', { textContent: 'Format' }), h('dd', { textContent: quality(s)?.title ?? '—' }),
+        h('dt', { textContent: 'Plage dynamique' }), h('dd', { textContent: a.dr == null ? '—' : `DR ${a.dr} · ${drLabel(a.dr)}` }),
+        h('dt', { textContent: 'ReplayGain' }), h('dd', { textContent: s.replayGain?.trackGain != null ? `${s.replayGain.trackGain > 0 ? '+' : ''}${s.replayGain.trackGain.toFixed(2)} dB · crête ${(s.replayGain.trackPeak ?? 0).toFixed(3)}` : 'non mesuré (Réglages → Mesurer le volume)' }),
+        h('dt', { textContent: 'Fichier' }), h('dd', { className: 'tech-path', textContent: s.path ?? '—' })));
+  } catch (e) { body.replaceChildren(h('p', { className: 'error', textContent: `Analyse impossible : ${e.message}` })); }
+}
+// Spectre en direct du mode Zen (PC) : 28 bandes en échelle logarithmique, en blocs de pixels
+const zenSpec = $('#zen-spectrum');
+let specPeaks = [];
+function drawSpectrum() {
+  const B = 28, rows = 14, cell = 6, gap = 2, W = B * (cell + gap), H = rows * (cell + gap);
+  if (zenSpec.width !== W) { zenSpec.width = W; zenSpec.height = H; zenSpec.classList.add('live'); } // affiché seulement une fois dessiné (pas sur iPhone)
+  specAnalyser.getByteFrequencyData(specData);
+  const g = zenSpec.getContext('2d'), nyq = specAnalyser.context.sampleRate / 2, bins = specData.length;
+  g.clearRect(0, 0, W, H);
+  for (let b = 0; b < B; b++) {
+    // Bandes logarithmiques de 50 Hz à 14 kHz ; moyenne des cases (la crête seule fait tout plafonner)
+    const f0 = 50 * (14000 / 50) ** (b / B), f1 = 50 * (14000 / 50) ** ((b + 1) / B);
+    const i0 = Math.floor(f0 / nyq * bins), i1 = Math.max(i0 + 1, Math.ceil(f1 / nyq * bins));
+    let v = 0; for (let i = i0; i < i1; i++) v += specData[i];
+    v /= i1 - i0;
+    if (v) v = Math.min(255, v + b * 5); // pente ~4 dB/octave : la musique a bien moins d'énergie dans les aigus
+    const lv = Math.round((v / 255) ** 1.3 * rows); // courbe : les niveaux moyens restent lisibles, le haut se mérite
+    specPeaks[b] = Math.max(lv, (specPeaks[b] ?? 0) - .12); // crête qui retombe doucement
+    for (let r = 0; r < lv; r++) { g.fillStyle = `rgba(255,255,255,${.3 + r / rows * .55})`; g.fillRect(b * (cell + gap), H - (r + 1) * (cell + gap), cell, cell); }
+    const pk = Math.round(specPeaks[b]);
+    if (pk > 0) { g.fillStyle = '#FF8FA3'; g.fillRect(b * (cell + gap), H - pk * (cell + gap), cell, cell); }
+  }
+}
+
 // Ren au rythme (PC seulement) : on suit l'énergie des basses ; à chaque battement il sautille.
 // Sur iPhone, faire passer le son par Web Audio couperait la lecture écran verrouillé : on s'abstient.
 const beatOK = !matchMedia('(pointer: coarse)').matches && 'AudioContext' in window;
 if (beatOK) audio.crossOrigin = 'anonymous'; // Navidrome autorise (CORS *) : sans cela l'analyse rendrait le son muet
-let analyser, beatData, beatAvg = 0, lastBeat = 0;
+let analyser, beatData, beatAvg = 0, lastBeat = 0, specAnalyser, specData;
 const renEl = document.querySelector('.ren');
 function startBeat() {
   if (!beatOK || analyser) return;
   const ctx = new AudioContext();
   analyser = ctx.createAnalyser();
   analyser.fftSize = 1024;
+  // Analyse à part pour le spectre du mode Zen : plus fine dans les basses, plage de volume qui ne sature pas
+  specAnalyser = Object.assign(ctx.createAnalyser(), { fftSize: 8192, smoothingTimeConstant: .78, minDecibels: -78, maxDecibels: -22 });
+  specData = new Uint8Array(specAnalyser.frequencyBinCount);
   if (audio.captureStream) {
     // On écoute une copie du son : le lecteur joue lui-même sur la sortie choisie (setSinkId fiable, Bluetooth compris)
     const stream = audio.captureStream();
@@ -410,11 +549,13 @@ function startBeat() {
       src?.disconnect();
       src = ctx.createMediaStreamSource(new MediaStream([t]));
       src.connect(analyser); // pas vers ctx.destination : le son sortirait deux fois
+      src.connect(specAnalyser);
     };
     stream.addEventListener('addtrack', hook);
     hook();
   } else { // navigateur sans captureStream : le son passe par l'analyse
-    ctx.createMediaElementSource(audio).connect(analyser);
+    const el = ctx.createMediaElementSource(audio);
+    el.connect(analyser); el.connect(specAnalyser);
     analyser.connect(ctx.destination);
   }
   beatData = new Uint8Array(analyser.frequencyBinCount);
@@ -426,6 +567,7 @@ function beatLoop(now) {
   requestAnimationFrame(beatLoop);
   if (audio.paused || !renEl) return;
   analyser.getByteFrequencyData(beatData);
+  if (zenSpec.isConnected && $('#app').classList.contains('zen')) drawSpectrum();
   const e = (beatData[1] + beatData[2] + beatData[3] + beatData[4]) / 4; // ~50–200 Hz : grosse caisse et basse
   beatAvg = beatAvg * .95 + e * .05;
   if (e < 60 || e < beatAvg * 1.15 || now - lastBeat < 280) return;
@@ -461,20 +603,34 @@ audio.addEventListener('timeupdate', () => {
 });
 
 const vol = $('#vol');
-vol.value = audio.volume = Number(localStorage.getItem('zaza.vol') ?? 1);
-vol.oninput = () => { audio.volume = vol.value; localStorage.setItem('zaza.vol', vol.value); };
+// Volume réglé par l'utilisateur × correction ReplayGain du titre en cours
+// shortcut: le lecteur ne peut qu'atténuer (volume ≤ 1) : un titre plus faible que la référence n'est pas remonté.
+// Pour le remonter, il faudrait repasser le son par Web Audio (GainNode), ce qu'on évite pour le changement de sortie.
+let userVol = Number(localStorage.getItem('zaza.vol') ?? 1), rgFactor = 1, rgDb = null;
+const applyVol = () => { audio.volume = Math.min(1, userVol * rgFactor); };
+// Mode : 'track' (par titre, défaut), 'album' (garde les écarts voulus dans un album), 'off'
+function replayGain(s) {
+  const mode = localStorage.getItem('zaza.rg') ?? 'track', rg = s?.replayGain;
+  const gain = mode === 'off' || !rg ? null : mode === 'album' ? rg.albumGain ?? rg.trackGain : rg.trackGain ?? rg.albumGain;
+  const peak = mode === 'album' ? rg?.albumPeak || rg?.trackPeak : rg?.trackPeak || rg?.albumPeak;
+  rgFactor = gain == null ? 1 : Math.min(10 ** (gain / 20), peak ? 1 / peak : Infinity); // jamais au-delà de la crête : pas de saturation
+  rgDb = gain == null ? null : 20 * Math.log10(rgFactor);
+  applyVol();
+}
+vol.value = userVol; applyVol();
+vol.oninput = () => { userVol = +vol.value; applyVol(); localStorage.setItem('zaza.vol', vol.value); showQuality(queue[pos]); };
 
 // Raccourcis (PC) : Espace lecture/pause, ← → titre précédent/suivant, ↑ ↓ volume, Z mode Zen.
 // Ignorés quand on tape dans un champ, qu'une boîte de dialogue est ouverte, ou avec Ctrl/Alt/Cmd.
-const setVol = v => { vol.value = audio.volume = Math.round(Math.min(1, Math.max(0, v)) * 100) / 100; localStorage.setItem('zaza.vol', vol.value); };
+const setVol = v => { vol.value = userVol = Math.round(Math.min(1, Math.max(0, v)) * 100) / 100; applyVol(); localStorage.setItem('zaza.vol', vol.value); showQuality(queue[pos]); };
 addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]') || document.querySelector('dialog[open]')) return;
   switch (e.code) {
     case 'Space': if (e.target.closest('button, [role=button]')) return; toggle(); break;
     case 'ArrowRight': next(); break;
     case 'ArrowLeft': prev(); break;
-    case 'ArrowUp': setVol(audio.volume + .05); toast(`Volume ${Math.round(audio.volume * 100)} %`); break;
-    case 'ArrowDown': setVol(audio.volume - .05); toast(`Volume ${Math.round(audio.volume * 100)} %`); break;
+    case 'ArrowUp': setVol(userVol + .05); toast(`Volume ${Math.round(userVol * 100)} %`); break;
+    case 'ArrowDown': setVol(userVol - .05); toast(`Volume ${Math.round(userVol * 100)} %`); break;
     case 'KeyZ': zenBtn.click(); break;
     default: return;
   }
@@ -549,6 +705,24 @@ function editMenu(items, { label } = {}) {
   });
   return btn;
 }
+// Tâche longue de ytdl_server.py suivie en direct dans les Réglages, puis scan complet (tags modifiés sur place)
+function serverTask(label, busy, path, { rescan = true } = {}) {
+  const log = h('pre', { className: 'ytlog', hidden: true });
+  const b = h('button', { textContent: label, onclick: async () => {
+    b.disabled = true; b.textContent = busy;
+    log.hidden = false; log.textContent = '';
+    const line = t => { log.append(t + '\n'); log.scrollTop = log.scrollHeight; };
+    try {
+      const res = await fetch(`${YTDL}${path}`, { method: 'POST' });
+      if (!res.ok) throw new Error(OLD_SERVER(res));
+      let ok = false;
+      await readSSE(res, (event, data) => { line(data); ok ||= event === 'done'; });
+      if (ok && rescan) { line('Mise à jour de la bibliothèque…'); const n = await scan(true); line(n == null ? 'Scan lancé, il continue en arrière-plan.' : 'Terminé ✓'); }
+    } catch (err) { line(`Erreur : ${err.message}${err.message.includes('ytdl_server') ? '' : ' — ytdl_server.py tourne sur le port 8001 ?'}`); }
+    b.disabled = false; b.textContent = label;
+  } });
+  return [b, log];
+}
 // ---------- Changer l'artiste : l'API Subsonic ne modifie pas les tags, ytdl_server.py s'en charge ----------
 const NEW = '\0';
 const fold = t => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();  // « héctor » trouve « Héctor »
@@ -593,7 +767,9 @@ async function changeArtist(songs) {
 
 // ---------- Genres : détectés sur Deezer par ytdl_server.py, corrigeables à la main ----------
 // Réponse sans JSON : ytdl_server.py lancé avant l'ajout de cette action
-const OLD_SERVER = res => `ytdl_server.py ne connaît pas encore cette action (HTTP ${res.status}) : redémarre-le (Ctrl+C puis python3 ytdl_server.py)`;
+const OLD_SERVER = res => res.status === 401 ? 'Clé du serveur d’outils absente ou fausse : colle-la dans Réglages'
+  : res.status === 403 ? 'Serveur d’outils : cette adresse de l’app n’est pas autorisée (ZAZA_ORIGINS)'
+  : `ytdl_server.py ne connaît pas encore cette action (HTTP ${res.status}) : redémarre-le (Ctrl+C puis python3 ytdl_server.py)`;
 const COMMON_GENRES = ['Rap', 'Pop', 'Electro', 'Techno', 'Dance', 'Rock', 'Metal', 'R&B', 'Soul & Funk', 'Disco', 'Jazz', 'Blues', 'Reggae', 'Latino', 'Reggaeton', 'Classique', 'Chill', 'BO & Jeux vidéo', 'Variété'];
 // Supprimer un titre : ytdl_server.py déplace le fichier dans sa corbeille (récupérable), puis Navidrome rescanne
 async function deleteSong(s) {
@@ -1001,7 +1177,7 @@ function songList(songs, { onPlay = i => playList(songs, i), onRemove, onMove, o
     h('button', { className: 't', type: 'button', onclick: () => onPlay(i) },
       h('span', { textContent: s.title }),
       h('span', { className: 'sub', textContent: s.artist ?? '' })),
-    h('span', { className: 'd', textContent: fmt(s.duration) }),
+    h('span', { className: 'd' }, qBadge(s), fmt(s.duration)),
     h('span', { className: 'acts' }, !minimal && [
       h('button', { className: 'icon', title: 'Ajouter à la file', ariaLabel: `Ajouter ${s.title} à la file`, onclick: () => enqueue(s) }, icon('plus')),
       h('button', { className: 'icon', title: 'Ajouter à une playlist', ariaLabel: `Ajouter ${s.title} à une playlist`, onclick: () => addToPlaylist(s) }, icon('playlist-add')),
@@ -1138,8 +1314,8 @@ async function showRecap(month, st) {
 function recapGallery() {
   const box = h('div', { className: 'recap-gallery' }, h('p', { className: 'empty', textContent: 'Chargement…' }));
   fetch(`${YTDL}/recaps`, { signal: AbortSignal.timeout(4000) }).then(r => r.json()).then(({ months }) => {
-    box.replaceChildren(...(months.length ? months.slice().reverse().map(m => h('a', { className: 'recap-item', href: `${YTDL}/recaps/${m}.png`, download: `zaza-top10-${m}.png`, title: 'Télécharger' },
-      h('img', { src: `${YTDL}/recaps/${m}.png`, alt: `Top 10 des artistes de ${monthLabel(m)}`, loading: 'lazy', width: 216, height: 270 }),
+    box.replaceChildren(...(months.length ? months.slice().reverse().map(m => h('a', { className: 'recap-item', href: ytImg(`${YTDL}/recaps/${m}.png`), download: `zaza-top10-${m}.png`, title: 'Télécharger' },
+      h('img', { src: ytImg(`${YTDL}/recaps/${m}.png`), alt: `Top 10 des artistes de ${monthLabel(m)}`, loading: 'lazy', width: 216, height: 270 }),
       h('span', { textContent: monthLabel(m) })))
       : [h('p', { className: 'empty', textContent: 'Le premier visuel apparaîtra au début du mois prochain.' })]));
   }).catch(() => box.replaceChildren(h('p', { className: 'empty', textContent: 'Serveur injoignable (ytdl_server.py) : visuels indisponibles.' })));
@@ -1625,6 +1801,20 @@ const views = {
         h('h3', { textContent: 'Quand tu écoutes' }),
         ...heatmap(grid)),
 
+      section('Qualité de ta bibliothèque', 'D’après le format de chaque fichier. Les titres à remplacer en priorité : ceux que tu écoutes le plus, dans la qualité la plus faible.',
+        (() => {
+          const qs = songs.map(s => ({ s, q: quality(s) })).filter(x => x.q), lossless = qs.filter(x => x.q.lossless);
+          const formats = new Map();
+          for (const { s } of qs) { const f = (s.suffix ?? '?').toUpperCase(); formats.set(f, (formats.get(f) ?? 0) + 1); }
+          const lossy = qs.filter(x => !x.q.lossless && pc(x.s)).sort((a, b) => pc(b.s) - pc(a.s) || (a.s.bitRate ?? 0) - (b.s.bitRate ?? 0)).slice(0, 10);
+          return [
+            hbars([{ label: 'Sans perte', value: lossless.length, text: `${plural(lossless.length, 'titre')} · ${Math.round(lossless.length / (qs.length || 1) * 100)} %` },
+                   { label: 'Compressé avec perte', value: qs.length - lossless.length, text: `${plural(qs.length - lossless.length, 'titre')} · ${Math.round((qs.length - lossless.length) / (qs.length || 1) * 100)} %` }], ['Qualité', 'Titres']),
+            hbars([...formats].sort((a, b) => b[1] - a[1]).map(([f, n]) => ({ label: f, value: n, text: plural(n, 'titre') })), ['Format', 'Titres']),
+            lossy.length ? [h('h3', { className: 'stat-sub', textContent: 'À remplacer en priorité' }),
+              hbars(lossy.map(({ s, q }) => ({ label: s.title, sub: `${s.artist ?? ''} · ${q.text}`, value: pc(s), text: plural(pc(s), 'écoute'), onclick: () => playList([s]) })), ['Titre', 'Écoutes'])] : '',
+          ];
+        })()),
       section('Mois par mois', 'Tes titres et artistes les plus écoutés pour le mois choisi.',
         monthList.length ? [h('div', { className: 'list-filters' }, monthPick), monthBox] : empty('Rien encore : le classement du mois apparaîtra dès ta première écoute comptée.')),
       section('Tes visuels mensuels', 'Générés et conservés automatiquement à chaque fin de mois.', recapGallery()),
@@ -1698,7 +1888,7 @@ const views = {
         h('button', { type: 'submit', textContent: 'Enregistrer' })),
       h('label', { className: 'field' },
         h('input', { type: 'checkbox', checked: mp3, onchange: e => { mp3 = e.target.checked; localStorage.setItem('zaza.mobile', mp3); } }),
-        'Qualité réduite (MP3 192k) — conseillé sur iPhone et en 4G'),
+        'Mode mobile : convertit en MP3 192k seulement les fichiers lourds (FLAC…) ; les titres déjà compressés partent tels quels'),
       h('button', { textContent: 'Scanner la bibliothèque', onclick: async e => {
         const b = e.currentTarget;
         b.disabled = true; b.textContent = 'Scan en cours…';
@@ -1708,21 +1898,43 @@ const views = {
         } catch (err) { toast(`Échec du scan : ${err.message}`); }
         b.disabled = false; b.textContent = 'Scanner la bibliothèque';
       } }),
-      h('button', { textContent: 'Détecter les genres (Deezer)', onclick: async e => {
-        const b = e.currentTarget, log = b.nextElementSibling;
-        b.disabled = true; b.textContent = 'Détection en cours…';
-        log.hidden = false; log.textContent = '';
-        const line = t => { log.append(t + '\n'); log.scrollTop = log.scrollHeight; };
-        try {
-          const res = await fetch(`${YTDL}/genres`, { method: 'POST' });
-          if (!res.ok) throw new Error(OLD_SERVER(res));
-          let ok = false;
-          await readSSE(res, (event, data) => { line(data); ok ||= event === 'done'; });
-          if (ok) { line('Mise à jour de la bibliothèque…'); const n = await scan(true); line(n == null ? 'Scan lancé, il continue en arrière-plan.' : 'Terminé ✓'); }
-        } catch (err) { line(`Erreur : ${err.message}${err.message.includes('ytdl_server') ? '' : ' — ytdl_server.py tourne sur le port 8001 ?'}`); }
-        b.disabled = false; b.textContent = 'Détecter les genres (Deezer)';
-      } }),
-      h('pre', { className: 'ytlog', hidden: true }),
+      h('h2', { textContent: 'Serveur d’outils' }),
+      h('form', { className: 'inline-form', onsubmit: async e => {
+          e.preventDefault();
+          localStorage.setItem('zaza.ytKey', e.target.elements.key.value.trim());
+          try {
+            const res = await fetch(`${YTDL}/backups`, { signal: AbortSignal.timeout(4000) });
+            const j = await res.json().catch(() => ({}));
+            toast(res.ok ? 'Clé acceptée par le serveur d’outils' : j.error ?? OLD_SERVER(res));
+            if (res.ok) route();
+          } catch { toast('Serveur d’outils injoignable : lance python3 ytdl_server.py'); }
+        } },
+        h('label', { htmlFor: 'yt-key', textContent: 'Clé d’accès (affichée au lancement de ytdl_server.py)' }),
+        h('input', { id: 'yt-key', name: 'key', type: 'password', autocomplete: 'off', value: ytKey() }),
+        h('button', { type: 'submit', textContent: 'Enregistrer' })),
+      (() => {
+        const info = h('p', { className: 'muted', textContent: 'Sauvegardes : …' });
+        const show = ({ backups, dir }) => {
+          const last = backups.at(-1)?.match(/(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/);
+          info.textContent = last ? `Dernière sauvegarde : ${last[3]}/${last[2]}/${last[1]} à ${last[4]}h${last[5]} · ${plural(backups.length, 'archive')} dans ${dir}` : `Aucune sauvegarde encore (dossier ${dir})`;
+        };
+        fetch(`${YTDL}/backups`, { signal: AbortSignal.timeout(4000) }).then(r => r.ok ? r.json() : Promise.reject())
+          .then(show).catch(() => { info.textContent = 'Sauvegardes : serveur d’outils injoignable ou clé manquante.'; });
+        const btn = h('button', { type: 'button', textContent: 'Sauvegarder maintenant', onclick: async () => {
+          btn.disabled = true;
+          try {
+            const res = await fetch(`${YTDL}/backup`, { method: 'POST' }), j = await res.json().catch(() => ({ error: OLD_SERVER(res) }));
+            if (!res.ok) throw new Error(j.error);
+            toast(`Sauvegarde faite : ${j.backup}`);
+            show(await (await fetch(`${YTDL}/backups`)).json());
+          } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+        } });
+        return [h('p', { className: 'muted', textContent: 'Ton journal d’écoutes et tes visuels mensuels sont copiés chaque jour (14 dernières archives gardées). Le cache d’analyse et la corbeille n’y sont pas.' }), info, btn];
+      })(),
+      ...serverTask('Détecter les genres (Deezer)', 'Détection en cours…', '/genres'),
+      pick('Volume homogène (ReplayGain) : ', 'zaza.rg', [['', 'par titre'], ['album', 'par album (garde les écarts voulus)'], ['off', 'désactivé']], () => replayGain(queue[pos])),
+      ...serverTask('Mesurer le volume des titres (ReplayGain)', 'Mesure en cours…', '/replaygain'),
+      ...serverTask('Vérifier les fichiers sans perte (faux FLAC)', 'Analyse du spectre…', '/lossless-check', { rescan: false }),
       h('button', { textContent: 'Chercher les doublons', onclick: async e => {
         const b = e.currentTarget, out = b.nextElementSibling;
         b.disabled = true; b.textContent = 'Recherche…';

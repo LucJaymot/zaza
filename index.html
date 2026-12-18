@@ -68,7 +68,7 @@
     </aside>
 
     <div id="scene" aria-hidden="true"></div>
-    <div id="zen-clock"><time class="zc-time"></time><div class="zc-date"></div><div id="zen-lyrics" aria-live="off" hidden></div></div>
+    <div id="zen-clock"><time class="zc-time"></time><div class="zc-date"></div><canvas id="zen-spectrum" aria-hidden="true"></canvas><div id="zen-lyrics" aria-live="off" hidden></div></div>
     <main id="view"></main>
 
     <footer class="bar" id="bar">
@@ -96,6 +96,7 @@
         </div>
       </div>
       <div class="extra">
+        <button id="np-quality" type="button" title="Fiche technique du titre" hidden></button>
         <button id="np-mood" class="icon np-mood" type="button" hidden></button>
         <button id="queue-btn" class="icon" type="button" popovertarget="queue-pop" aria-label="File d’attente" title="File d’attente"><svg aria-hidden="true"><use href="#i-queue"/></svg></button>
         <button id="lyrics-btn" class="icon" type="button" aria-label="Paroles" aria-pressed="false" title="Paroles"><svg aria-hidden="true"><use href="#i-lyrics"/></svg></button>

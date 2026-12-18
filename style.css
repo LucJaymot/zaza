@@ -340,7 +340,7 @@ button.primary.play-round:disabled { transform: none; box-shadow: none; filter: 
 .tracks li.cur .n { color: var(--accent); }
 
 /* ---------- La platine (barre de lecture) ---------- */
-.bar { grid-area: bar; position: relative; display: grid; grid-template-columns: 1fr minmax(0, 2fr) 1fr; gap: 1rem; align-items: center; padding: .75rem 1.2rem; padding-bottom: max(.75rem, env(safe-area-inset-bottom)); background: var(--deck); color: var(--deck-fg); }
+.bar { grid-area: bar; position: relative; display: grid; grid-template-columns: 1fr minmax(0, 2fr) 1fr; gap: 1rem; align-items: center; padding: 1rem 1.2rem .9rem; padding-bottom: max(.9rem, env(safe-area-inset-bottom)); background: var(--deck); color: var(--deck-fg); }
 .bar::before { content: ""; position: absolute; inset: 0 0 auto; height: 2px; background: var(--flow); } /* le fil rose */
 .np { display: flex; gap: .8rem; align-items: center; min-width: 0; }
 #np-cover { width: 52px; height: 52px; border-radius: var(--radius-sm); object-fit: cover; background: var(--deck-line); flex: none; }
@@ -352,7 +352,7 @@ button.primary.play-round:disabled { transform: none; box-shadow: none; filter: 
 a#np-artist { display: block; }
 a#np-artist[href]:hover { color: var(--deck-fg); text-decoration: underline; }
 #np-cover-link[href]:hover #np-cover { filter: brightness(1.15); }
-.ctl { display: grid; gap: .1rem; justify-items: center; }
+.ctl { display: grid; gap: .3rem; justify-items: center; }
 .btns { display: flex; gap: .5rem; align-items: center; }
 .btns::after { content: ''; width: var(--tap); flex: none; } /* équilibre le bouton aléatoire à gauche : play reste au centre */
 #app.zen .btns::after { display: none; } /* en Zen, l'aléatoire est masqué */
@@ -415,6 +415,41 @@ input[type="range"] { accent-color: var(--accent); padding: 0; background: none;
 .out-btn:hover .p1, .out-btn.active .p1 { fill: var(--fg); }
 .out-ico { display: inline-flex; }
 .out-menu button.on { color: var(--accent); }
+/* Qualité du fichier : gris si compressé, corail si sans perte */
+.q-badge { display: inline-block; margin-right: .6rem; padding: .05rem .35rem; border: 1px solid var(--line); border-radius: 4px; font-size: .68rem; letter-spacing: .03em; color: var(--dim); font-variant-numeric: tabular-nums; vertical-align: middle; white-space: nowrap; }
+.q-badge.lossless { color: var(--accent); border-color: var(--accent); }
+#np-quality .q-badge { margin: .25rem 0 0; }
+#np-quality:empty { display: none; }
+@media (max-width: 700px) { .tracks .q-badge { display: none; } } /* listes étroites : badge seulement dans la barre */
+/* Trajet du son : point corail si rien ne dégrade le signal ; badge cliquable → fiche technique */
+#np-quality { display: inline-flex; align-items: center; gap: .35rem; min-height: var(--tap); padding: 0 .3rem; border: none; background: none; cursor: pointer; } /* à droite, près de la sortie audio : titre et artiste gardent leur place */
+#np-quality[hidden] { display: none; }
+#np-quality .q-badge { margin: 0; }
+#np-quality:hover .q-badge, #np-quality:focus-visible .q-badge { color: var(--fg); border-color: var(--fg); }
+.sig-dot { width: 6px; height: 6px; background: var(--dim); flex: none; }
+.sig-dot.ok { background: var(--accent); }
+.tech-dlg { width: min(40rem, 94vw); }
+.tech-dlg h2 { margin: 0; }
+.tech-sub { color: var(--dim); margin: .2rem 0 1rem; }
+.sig-path { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-bottom: 1.2rem; }
+.sig-step { padding: .2rem .55rem; border: 1px solid var(--line); border-radius: 4px; font-size: .8rem; color: var(--dim); }
+.sig-step.ok { color: var(--fg); border-color: var(--accent); }
+.sig-arrow { color: var(--dim); }
+.spectro { margin: 0 0 1rem; }
+.spectro-img { position: relative; margin-left: 2.2rem; line-height: 0; }
+.spectro-img img { width: 100%; height: auto; image-rendering: pixelated; border-radius: 4px; background: #000; }
+.spectro-cut { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--accent); font-size: .7rem; line-height: 1; color: var(--accent); text-align: right; padding-top: 2px; }
+.spectro-axis { position: absolute; top: 0; bottom: 0; left: -2.2rem; width: 2rem; }
+.spectro-axis span { position: absolute; right: 0; transform: translateY(50%); font-size: .65rem; line-height: 1; color: var(--dim); }
+.spectro figcaption { margin-top: .6rem; color: var(--dim); font-size: .9rem; }
+.tech-grid { display: grid; grid-template-columns: auto 1fr; gap: .4rem 1.2rem; margin: 0; font-size: .9rem; }
+.tech-grid dt { color: var(--dim); }
+.tech-grid dd { margin: 0; }
+.tech-path { word-break: break-all; color: var(--dim); font-size: .8rem; }
+/* Spectre en direct sous l'horloge du mode Zen (PC) */
+#zen-spectrum { display: none; margin: 1.2rem auto 0; width: min(280px, 70vw); height: auto; image-rendering: pixelated; opacity: .8; }
+#app.zen:has(.bar.playing) #zen-spectrum.live { display: block; }
+.stat-sub { margin: 1.4rem 0 .6rem; font-size: 1rem; }
 /* Mood en cours : icône pixel art à droite de la barre (nom au survol ; clic : changer de mood) */
 .np-mood[hidden] { display: none; }
 .np-mood svg { width: 20px; height: 20px; }
@@ -623,7 +658,7 @@ button.hb-label:hover span:first-child { color: var(--accent); }
   .ctl { display: contents; }
   .btns { grid-column: 2; grid-row: 1; gap: 0; }
   .btns::after { display: none; } /* pas de centrage à équilibrer sur mobile : on garde la place */
-  #prev, #vol, .seek span { display: none; }
+  #prev, #vol, #t-cur, #t-dur, #np-quality, #shuffle-btn { display: none; } /* place pour le titre ; l'aléatoire reste en haut de Titres */
   .extra { grid-column: 3; grid-row: 1; }
   .seek { grid-column: 1 / -1; grid-row: 2; }
   #np-cover { width: 44px; height: 44px; }
@@ -717,3 +752,5 @@ button.hb-label:hover span:first-child { color: var(--accent); }
   font-size: 1.1rem; cursor: pointer; padding: 0 .3rem; line-height: 1;
 }
 .yt-cancel:hover { color: var(--text, #e8e8e8); }
+
+.muted { color: var(--dim); font-size: .9rem; }

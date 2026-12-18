@@ -3,6 +3,10 @@
 
 import base64
 import glob
+import hmac
+import secrets
+import tarfile
+import threading
 import json
 import tempfile
 import urllib.request
@@ -14,6 +18,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 
 import mutagen
+import mutagen.easymp4
 from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3
 from mutagen.mp4 import MP4Cover, MP4Tags
@@ -257,6 +262,165 @@ def deezer_genre(artist, title, albums):
         names = [g["name"] for g in (deezer(f"album/{aid}").get("genres") or {}).get("data", [])]
         albums[aid] = clean_genre(names[0]) if names else ""
     return albums[aid]
+
+
+# ---------- ReplayGain : volume homogène d'un titre à l'autre (ffmpeg mesure, on écrit les tags standard) ----------
+RG_RE = re.compile(r"track_(gain|peak) = ([-+]?[\d.]+)")
+
+
+def _rg_tags(path):
+    m = mutagen.File(path, easy=True)
+    if isinstance(m, mutagen.easymp4.EasyMP4):
+        for k in ("replaygain_track_gain", "replaygain_track_peak"):
+            if k not in mutagen.easymp4.EasyMP4Tags.Get:  # clés iTunes libres, comme les autres lecteurs
+                mutagen.easymp4.EasyMP4Tags.RegisterFreeformKey(k, k.upper())
+    return m
+
+
+def has_replaygain(path):
+    try:
+        m = _rg_tags(path)
+        return bool(m and m.tags and m.tags.get("replaygain_track_gain"))
+    except Exception:
+        return True  # illisible : on n'insiste pas
+
+
+def replaygain_one(path):
+    """Mesure et écrit REPLAYGAIN_TRACK_GAIN/PEAK. Renvoie le gain en dB, None si échec."""
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-af", "replaygain", "-f", "null", "-"],
+                         capture_output=True, text=True, timeout=300).stderr
+    found = dict(RG_RE.findall(out))
+    if "gain" not in found:
+        return None
+    m = _rg_tags(path)
+    if m.tags is None:
+        m.add_tags()
+    m["replaygain_track_gain"] = f"{float(found['gain']):+.2f} dB"
+    m["replaygain_track_peak"] = f"{float(found.get('peak', 1)):.6f}"
+    m.save()
+    return float(found["gain"])
+
+
+def add_replaygain(music_dir, paths=None, progress=print):
+    """ReplayGain des titres qui n'en ont pas, 4 à la fois. Renvoie le nombre de titres complétés."""
+    from concurrent.futures import ThreadPoolExecutor
+    files = paths if paths is not None else sorted(glob.glob(f"{glob.escape(os.path.realpath(music_dir))}/*/*.*"))
+    todo = [p for p in files if not p.endswith((".m3u", ".jpg", ".png", ".webp", ".txt")) and not has_replaygain(p)]
+    n = 0
+    with ThreadPoolExecutor(4) as pool:
+        for i, (p, g) in enumerate(zip(todo, pool.map(lambda p: _safe(replaygain_one, p), todo)), 1):
+            if g is None:
+                progress(f"[{i}/{len(todo)}] volume non mesuré : {os.path.basename(p)}")
+            else:
+                n += 1; progress(f"[{i}/{len(todo)}] {os.path.basename(p)} : {g:+.1f} dB")
+    return n
+
+
+def _safe(fn, *a):
+    try:
+        return fn(*a)
+    except Exception:
+        return None
+
+
+# ---------- Faux fichiers sans perte : un FLAC tiré d'un MP3 ou de YouTube garde la coupure des aigus de sa source ----------
+LOSSLESS_EXT = (".flac", ".wav", ".aiff", ".aif", ".ape", ".wv", ".alac")
+
+
+def hf_cutoff(path):
+    """(fréquence de coupure en Hz, fréquence d'échantillonnage). Spectre moyen dessiné par ffmpeg, lu ligne à ligne."""
+    import io
+    from PIL import Image
+    sr = int(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate",
+                             "-of", "csv=p=0", path], capture_output=True, text=True, timeout=30).stdout.strip() or 44100)
+    png = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-lavfi",
+                          "showspectrumpic=s=128x1024:legend=0:scale=log:fscale=lin:color=intensity:mode=combined",
+                          "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"], capture_output=True, timeout=300).stdout
+    im = Image.open(io.BytesIO(png)).convert("L")
+    w, h = im.size
+    px = im.load()
+    rows = [sum(px[x, y] for x in range(w)) / w for y in range(h)]  # ligne 0 = fréquence max (Nyquist)
+    mid = sorted(rows[int(h * .55):int(h * .95)])  # ~1 à 10 kHz : niveau de référence de la musique
+    thr = max(12, mid[len(mid) // 2] * .3) if mid else 12
+    for y in range(h - 5):
+        if all(v > thr for v in rows[y:y + 5]):  # 5 lignes de suite : pas un pic isolé
+            return round((h - 1 - y) / (h - 1) * sr / 2), sr
+    return 0, sr
+
+
+def lossless_verdict(cut, sr):
+    """Texte si le fichier semble venir d'une source compressée, None s'il paraît authentique."""
+    if sr > 48000 and cut < 23000:
+        return f"faux hi-res : rien au-delà de {cut / 1000:.1f} kHz, sans doute un 44,1/48 kHz suréchantillonné"
+    if cut < 17500:
+        return f"coupure à {cut / 1000:.1f} kHz : sans doute un MP3 128 kbit/s ou moins"
+    if cut < 19000:
+        return f"coupure à {cut / 1000:.1f} kHz : sans doute un MP3/AAC de débit moyen"
+    if cut < 20600:
+        return f"coupure à {cut / 1000:.1f} kHz : sans doute un MP3 320, un AAC ou YouTube"
+    return None
+
+
+# ---------- Fiche technique d'un titre : spectrogramme, plage dynamique, forme d'onde (calculés une fois, gardés) ----------
+ANALYSIS_DIR = os.environ.get("ZAZA_ANALYSIS", os.path.expanduser("~/.local/share/zaza/analyse"))
+ANALYSIS_VERSION = 1  # à incrémenter si le calcul change : les anciens résultats sont refaits
+
+
+def _analysis_key(path):
+    import hashlib
+    st = os.stat(path)
+    return hashlib.sha1(f"{ANALYSIS_VERSION}|{path}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()
+
+
+def dr_and_wave(path, buckets=300):
+    """Plage dynamique façon « DR meter » (blocs de 3 s : crête n°2 / RMS des 20 % les plus forts) et forme d'onde.
+    Sur un mixage mono à 11 kHz : assez juste pour comparer des titres, pas une mesure officielle."""
+    from array import array
+    import math
+    rate = 11025
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"],
+                         capture_output=True, timeout=300).stdout
+    x = array("h"); x.frombytes(raw[:len(raw) // 2 * 2])
+    if not x:
+        return None, [], []
+    blk, blocks = 3 * rate, []
+    for i in range(0, len(x) - blk + 1, blk):
+        seg = x[i:i + blk]
+        blocks.append((math.sqrt(2 * sum(v * v for v in seg) / len(seg)), max(max(seg), -min(seg))))
+    dr = None
+    if len(blocks) >= 3:
+        loud = sorted(b[0] for b in blocks)[-max(1, len(blocks) // 5):]
+        rms = math.sqrt(sum(v * v for v in loud) / len(loud))
+        peak2 = sorted(b[1] for b in blocks)[-2]
+        dr = round(20 * math.log10(peak2 / rms)) if rms and peak2 else None
+    n = len(x) / buckets
+    peaks, rmss = [], []
+    for b in range(buckets):
+        seg = x[int(b * n):max(int((b + 1) * n), int(b * n) + 1)]
+        peaks.append(round(max(max(seg), -min(seg)) / 32768, 3))
+        rmss.append(round(math.sqrt(sum(v * v for v in seg) / len(seg)) / 32768, 3))
+    return dr, peaks, rmss
+
+
+def analyse(path):
+    """Analyse d'un titre (en cache) : coupure des aigus, verdict, DR, forme d'onde, et le spectrogramme en PNG à côté."""
+    os.makedirs(ANALYSIS_DIR, exist_ok=True)
+    key = _analysis_key(path)
+    js, png = os.path.join(ANALYSIS_DIR, key + ".json"), os.path.join(ANALYSIS_DIR, key + ".png")
+    if os.path.exists(js):
+        with open(js, encoding="utf-8") as fh:
+            return json.load(fh), png
+    cut, sr = hf_cutoff(path)
+    dr, peaks, rmss = dr_and_wave(path)
+    lossless = path.lower().endswith(LOSSLESS_EXT)
+    res = {"cutoff": cut, "sampleRate": sr, "dr": dr, "peaks": peaks, "rms": rmss, "lossless": lossless,
+           "verdict": (lossless_verdict(cut, sr) if lossless else None)}
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", path, "-lavfi",
+                    "showspectrumpic=s=480x240:legend=0:scale=log:fscale=lin:color=fire:mode=combined",
+                    "-frames:v", "1", png], capture_output=True, timeout=300)
+    with open(js, "w", encoding="utf-8") as fh:
+        json.dump(res, fh)
+    return res, png
 
 
 # Genres de la bibliothèque par artiste : la relire prend ~20 s (fichiers sur C: via WSL), on la garde 10 min
@@ -511,25 +675,109 @@ def add_plays(new):
     return len(fresh)
 
 
-CORS = {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
-}
+# ---------- Sécurité : clé d'accès + origines autorisées ----------
+# Ce serveur supprime et modifie des fichiers : rien ne passe sans la clé, et seuls les sites listés peuvent l'appeler.
+DATA_DIR = os.environ.get("ZAZA_DATA", os.path.expanduser("~/.local/share/zaza"))
+HOST = os.environ.get("ZAZA_HOST", "127.0.0.1")  # sur le VPS : l'adresse Tailscale, jamais 0.0.0.0
+ORIGINS = set(filter(None, os.environ.get("ZAZA_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000").split(",")))
+
+
+def load_token():
+    tok = os.environ.get("ZAZA_TOKEN")
+    if tok:
+        return tok
+    path = os.path.join(DATA_DIR, "cle")
+    if not os.path.exists(path):
+        os.makedirs(DATA_DIR, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_urlsafe(24))
+    with open(path) as f:
+        return f.read().strip()
+
+
+TOKEN = load_token()
+
+
+def token_ok(given):
+    return bool(given) and hmac.compare_digest(given.encode(), TOKEN.encode())
+
+
+# ---------- Sauvegarde quotidienne des données (journal, visuels…) ----------
+BACKUP_DIR = os.environ.get("ZAZA_BACKUP", "/mnt/c/Zaza-sauvegardes" if os.path.isdir("/mnt/c") else os.path.expanduser("~/zaza-sauvegardes"))
+BACKUP_KEEP = 14
+BACKUP_SKIP = {"analyse", "corbeille", "cle"}  # cache recalculable, fichiers audio volumineux, secret
+_backup_lock = threading.Lock()
+
+
+def list_backups():
+    if not os.path.isdir(BACKUP_DIR):
+        return []
+    return sorted(f for f in os.listdir(BACKUP_DIR) if re.fullmatch(r"zaza-\d{8}-\d{6}\.tar\.gz", f))
+
+
+def backup():
+    """Archive DATA_DIR (sans le cache ni la corbeille) dans BACKUP_DIR et garde les BACKUP_KEEP dernières."""
+    with _backup_lock:
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        name = time.strftime("zaza-%Y%m%d-%H%M%S.tar.gz")
+        tmp = os.path.join(BACKUP_DIR, name + ".part")
+        with tarfile.open(tmp, "w:gz") as tar:
+            for entry in sorted(os.listdir(DATA_DIR)) if os.path.isdir(DATA_DIR) else []:
+                if entry not in BACKUP_SKIP:
+                    tar.add(os.path.join(DATA_DIR, entry), arcname=f"zaza/{entry}")
+        os.replace(tmp, os.path.join(BACKUP_DIR, name))  # une archive à moitié écrite n'est jamais prise pour bonne
+        for old in list_backups()[:-BACKUP_KEEP]:
+            os.remove(os.path.join(BACKUP_DIR, old))
+        return name
+
+
+def backup_loop():
+    while True:
+        try:
+            last = list_backups()
+            age = time.time() - os.path.getmtime(os.path.join(BACKUP_DIR, last[-1])) if last else None
+            if age is None or age > 24 * 3600:
+                print("sauvegarde :", backup(), flush=True)
+        except Exception as e:
+            print("sauvegarde impossible :", e, flush=True)
+        time.sleep(3600)
+
 
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
+    def _cors(self):
+        origin = self.headers.get("Origin")
+        if origin in ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Zaza-Token")
+
+    def _allowed(self):
+        """Origine connue (ou aucune : lien ouvert directement) et bonne clé, en en-tête ou en paramètre t (images)."""
+        origin = self.headers.get("Origin")
+        if origin and origin not in ORIGINS:
+            self._json(403, {"error": f"Origine non autorisée : {origin} (ajoute-la à ZAZA_ORIGINS)"}); return False
+        given = self.headers.get("X-Zaza-Token") or parse_qs(urlparse(self.path).query).get("t", [""])[0]
+        if not token_ok(given):
+            self._json(401, {"error": "Clé du serveur d’outils absente ou fausse : colle-la dans Réglages"}); return False
+        return True
+
     def do_OPTIONS(self):
         self.send_response(204)
-        for k, v in CORS.items():
-            self.send_header(k, v)
+        self._cors()
         self.end_headers()
 
     def do_GET(self):
+        if not self._allowed():
+            return
         parsed = urlparse(self.path)
+        if parsed.path == "/backups":
+            self._json(200, {"backups": list_backups(), "dir": BACKUP_DIR}); return
         if parsed.path == "/plays":
             self._json(200, {"plays": load_plays()}); return
         if parsed.path == "/recaps":
@@ -545,8 +793,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", len(body))
-            for k, v in CORS.items():
-                self.send_header(k, v)
+            self._cors()
             self.end_headers()
             self.wfile.write(body); return
         if parsed.path in ("/ytm/artist", "/ytm/album"):
@@ -563,6 +810,27 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._json(502, {"error": f"YouTube Music : {e}"})
             return
+        if parsed.path in ("/analysis", "/spectrum"):
+            path = music_path(parse_qs(parsed.query).get("path", [""])[0])
+            if not path:
+                self._json(404, {"error": "Fichier introuvable (dans Navidrome, active « Report Real Path » pour le lecteur zaza)"}); return
+            try:
+                res, png = analyse(path)
+            except Exception as e:
+                self._json(500, {"error": str(e)}); return
+            if parsed.path == "/analysis":
+                self._json(200, res); return
+            if not os.path.exists(png):
+                self.send_response(404); self.end_headers(); return
+            with open(png, "rb") as fh:
+                body = fh.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", len(body))
+            self.send_header("Cache-Control", "max-age=31536000")
+            self._cors()
+            self.end_headers()
+            self.wfile.write(body); return
         if parsed.path == "/channel":
             qs = parse_qs(parsed.query)
             self._channel(qs.get("url", [""])[0].strip(), qs.get("source", ["yt"])[0]); return
@@ -579,6 +847,14 @@ class Handler(BaseHTTPRequestHandler):
         self._run_search(q, source)
 
     def do_POST(self):
+        if not self._allowed():
+            return
+        if urlparse(self.path).path == "/backup":
+            try:
+                self._json(200, {"backup": backup(), "dir": BACKUP_DIR})
+            except Exception as e:
+                self._json(500, {"error": f"Sauvegarde impossible : {e}"})
+            return
         length = int(self.headers.get("Content-Length", 0))
         if length > 8_000_000:
             self._json(413, {"error": "Trop volumineux"}); return
@@ -610,6 +886,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"trash": dest})
             else:
                 self._json(404, {"error": "Fichier introuvable dans le dossier musique"})
+        elif self.path == "/lossless-check":
+            self._check_lossless()
+        elif self.path == "/replaygain":
+            self._detect_replaygain()
         elif self.path == "/genres":
             self._detect_genres()
         elif self.path == "/plays":
@@ -688,13 +968,52 @@ class Handler(BaseHTTPRequestHandler):
             self._json(500, {"error": str(e)}); return
         self._json(200, {"count": len(paths)})
 
+    def _detect_replaygain(self):
+        """ReplayGain de toute la bibliothèque, en direct (SSE) : ~0,6 s par titre, 4 à la fois."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self._cors()
+        self.end_headers()
+        try:
+            n = add_replaygain(MUSIC_DIR, progress=lambda line: self._sse("progress", line))
+            self._sse("done", f"{n} titre{'s' if n > 1 else ''} mesuré{'s' if n > 1 else ''}")
+        except Exception as e:
+            self._sse("error", str(e))
+
+    def _check_lossless(self):
+        """Vérifie les fichiers sans perte de la bibliothèque, en direct (SSE)."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self._cors()
+        self.end_headers()
+        try:
+            root = os.path.realpath(MUSIC_DIR)
+            files = sorted(p for p in glob.glob(f"{glob.escape(root)}/*/*.*") if p.lower().endswith(LOSSLESS_EXT))
+            if not files:
+                self._sse("done", "Aucun fichier sans perte (FLAC, WAV…) dans la bibliothèque : rien à vérifier."); return
+            bad = 0
+            for i, p in enumerate(files, 1):
+                try:
+                    v = lossless_verdict(*hf_cutoff(p))
+                except Exception as e:
+                    v = None; self._sse("progress", f"[{i}/{len(files)}] illisible : {os.path.relpath(p, root)} ({e})")
+                if v:
+                    bad += 1; self._sse("progress", f"⚠ {os.path.relpath(p, root)} — {v}")
+                elif i % 10 == 0:
+                    self._sse("progress", f"[{i}/{len(files)}] vérifiés")
+            self._sse("done", f"{len(files)} fichier{'s' if len(files) > 1 else ''} vérifié{'s' if len(files) > 1 else ''} : "
+                              + (f"{bad} suspect{'s' if bad > 1 else ''} (voir ⚠ ci-dessus)." if bad else "tous semblent authentiques ✓"))
+        except Exception as e:
+            self._sse("error", str(e))
+
     def _detect_genres(self):
         """Détection sur toute la bibliothèque, en direct (SSE) : quelques minutes pour ~500 titres."""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
-        for k, v in CORS.items():
-            self.send_header(k, v)
+        self._cors()
         self.end_headers()
         try:
             n = add_genres(MUSIC_DIR, progress=lambda line: self._sse("progress", line))
@@ -752,8 +1071,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
-        for k, v in CORS.items():
-            self.send_header(k, v)
+        self._cors()
         self.end_headers()
 
         if "list=" in url and "watch?" not in url:
@@ -784,6 +1102,7 @@ class Handler(BaseHTTPRequestHandler):
                         tag(f, artist, title)
                     add_covers(MUSIC_DIR, [f])  # avant normalize, qui peut déplacer le fichier
                     add_genres(MUSIC_DIR, [f], progress=lambda line: self._sse("progress", line))
+                    add_replaygain(MUSIC_DIR, [f], progress=lambda line: None)
                     normalize(MUSIC_DIR, [f])
             if proc.returncode == 0:
                 self._sse("done", "Téléchargement terminé ✓")
@@ -805,6 +1124,7 @@ class Handler(BaseHTTPRequestHandler):
             new = sorted(audio() - before)  # seulement les titres ajoutés par cet import
             add_covers(MUSIC_DIR, new)
             add_genres(MUSIC_DIR, new, progress=lambda line: self._sse("progress", line))
+            add_replaygain(MUSIC_DIR, new, progress=lambda line: self._sse("progress", line))
             normalize(MUSIC_DIR, new)
             # --ignore-errors : un code non nul veut dire « certains titres ont échoué », pas « rien n'a marché »
             self._sse("done", "Playlist importée ✓" if proc.returncode == 0 else "Playlist importée, certains titres ont échoué (voir ci-dessus)")
@@ -817,8 +1137,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
-        for k, v in CORS.items():
-            self.send_header(k, v)
+        self._cors()
         self.end_headers()
         try:
             al = ytm_album(album_id)
@@ -876,6 +1195,8 @@ class Handler(BaseHTTPRequestHandler):
                     for f in need[1:]:
                         write_genre(f, g)
                     self._sse("progress", f"Genre : {g}")
+            self._sse("progress", "Volume (ReplayGain)…")
+            add_replaygain(MUSIC_DIR, album_files, progress=lambda line: None)
             normalize(MUSIC_DIR, album_files)
             self._sse("done", f"Album « {al['title']} » importé ✓" if not failed else f"Album « {al['title']} » importé, {failed} titre{'s' if failed > 1 else ''} en échec")
         except Exception as e:
@@ -904,8 +1225,7 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
-        for k, v in CORS.items():
-            self.send_header(k, v)
+        self._cors()
         self.send_header("Content-Length", len(body))
         self.end_headers()
         self.wfile.write(body)
@@ -913,6 +1233,9 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     # Plusieurs requêtes à la fois : une détection de genres ou un import ne bloque pas le journal d'écoute
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"ytdl_server écoute sur http://127.0.0.1:{PORT}")
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    threading.Thread(target=backup_loop, daemon=True).start()
+    print(f"ytdl_server écoute sur http://{HOST}:{PORT}")
+    print(f"Clé à coller dans Réglages de l'app : {TOKEN}")
+    print(f"Sauvegardes quotidiennes dans {BACKUP_DIR}")
     srv.serve_forever()
