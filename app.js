@@ -434,6 +434,20 @@ if (navigator.mediaDevices?.enumerateDevices && 'setSinkId' in HTMLMediaElement.
 }
 }
 
+// ---------- App de bureau (Tauri) : barre de titre dessinée par Zaza ----------
+// La fenêtre n'a plus de barre système : une bande pour la déplacer (double-clic : agrandir) et les trois boutons.
+if (window.__TAURI__?.window) {
+  const win = window.__TAURI__.window.getCurrentWindow(), mac = /Mac/.test(navigator.platform);
+  document.documentElement.classList.add('desktop', mac ? 'desktop-mac' : 'desktop-win');
+  const btn = (label, cls, run, svg) => h('button', { type: 'button', className: `tb-btn ${cls}`, ariaLabel: label, title: label, onclick: run, innerHTML: svg });
+  document.body.prepend(h('div', { id: 'titlebar' },
+    mac ? '' : h('div', { className: 'tb-btns' },
+      btn('Réduire', '', () => win.minimize(), '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" /></svg>'),
+      btn('Agrandir', '', () => win.toggleMaximize(), '<svg viewBox="0 0 10 10" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7" /></svg>'),
+      btn('Fermer (la musique continue)', 'tb-close', () => win.close(), '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" /></svg>'))));
+  document.getElementById('titlebar').setAttribute('data-tauri-drag-region', ''); // h() pose les propriétés, pas les attributs
+}
+
 // ---------- Audiophile : trajet du son, fiche technique, forme d'onde, spectre ----------
 const analyses = new Map(); // id → promesse de l'analyse (ytdl_server.py la calcule une fois et la garde)
 const getAnalysis = s => {

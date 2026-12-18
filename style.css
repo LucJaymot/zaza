@@ -59,6 +59,7 @@
 [hidden] { display: none !important; } /* sinon les display: grid/flex ci-dessous l'emportent sur l'attribut hidden */
 ::selection { background: var(--accent); color: var(--accent-fg); }
 html { scrollbar-color: #4A3840 transparent; } /* barre de défilement légèrement rosée */
+* { scrollbar-width: thin; } /* fine et sans flèches (Windows affichait la grosse barre classique) */
 body { margin: 0; font: 100%/1.5 var(--font); /* % : suit la taille de police choisie dans le navigateur */ background: var(--bg); color: var(--fg); -webkit-tap-highlight-color: transparent; }
 a { color: inherit; text-decoration: none; text-underline-offset: .22em; }
 a:hover { text-decoration: underline; text-decoration-color: var(--accent); }
@@ -73,7 +74,7 @@ h1:focus { outline: none; } /* focus posé par le code après navigation, pas pa
 /* Aldrich : logo, titres, navigation, boutons, chiffres */
 h1, h2, #nav a, button, .tracks .n, .tracks .d, .seek, #np-title, dialog p { font-family: var(--display); font-weight: 400; font-synthesis: none; }
 .logo { margin: 0; display: flex; line-height: 0; }
-.logo img { flex: none; image-rendering: pixelated; } /* chatons en pixel art : affichés à 80 ou 160 px pour rester nets (grille de 80) */
+.logo img { flex: none; image-rendering: pixelated; } /* Ren en pixel art : affiché à un multiple entier (5×) pour rester net */
 
 /* ---------- Boutons ---------- */
 button { font-size: .95rem; letter-spacing: .02em; color: var(--fg); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); padding: .55em 1.15em; min-height: var(--tap); cursor: pointer; display: inline-flex; align-items: center; gap: .5em; transition: transform var(--fast) var(--ease), background var(--fast), border-color var(--fast), color var(--fast); }
@@ -105,14 +106,14 @@ input { font: inherit; color: var(--fg); background: var(--surface); border: 1px
   display: grid; height: 100dvh; gap: .5rem; padding: .5rem .5rem 0; box-sizing: border-box; background: var(--deck);
   grid-template: "side main" 1fr "bar bar" auto / var(--side-w) 1fr;
 }
-.side { grid-area: side; padding: 1.7rem 1rem; display: flex; flex-direction: column; gap: 2.2rem; background: var(--surface); border-radius: var(--radius-card); overflow-y: auto; }
+.side { grid-area: side; padding: 1.7rem 1rem; display: flex; flex-direction: column; gap: .7rem; background: var(--surface); border-radius: var(--radius-card); overflow-y: auto; }
 .side .logo { justify-content: center; margin-top: -.8rem; }
-#nav { display: flex; flex-direction: column; gap: .22rem; }
-#nav a { display: flex; align-items: center; gap: .92rem; min-height: 2.9rem; padding: 0 .85rem; border-radius: var(--radius-sm); color: var(--dim); font-size: 1.02rem; letter-spacing: .03em; transition: color var(--fast), background var(--fast); }
+#nav { display: flex; flex-direction: column; gap: .15rem; }
+#nav a { display: flex; align-items: center; gap: .7rem; min-height: 2.3rem; padding: 0 .8rem; border-radius: var(--radius-sm); color: var(--dim); font-size: .86rem; letter-spacing: .03em; transition: color var(--fast), background var(--fast); }
 #nav a:hover { color: var(--fg); text-decoration: none; background: var(--surface-2); }
 #nav a[aria-current="page"] { color: var(--fg); background: var(--tint); }
 #nav a[aria-current="page"] svg { color: var(--accent); }
-#nav a svg { width: 24px; height: 24px; }
+#nav a svg { width: 18px; height: 18px; }
 main { grid-area: main; overflow-y: auto; overscroll-behavior: contain; padding: 2.4rem 2.6rem .6rem; border-radius: var(--radius-card);
   /* un voile de couleur très doux en haut de page : l'effet « fluide » */
   background: radial-gradient(70rem 22rem at 50% -8rem, #ff8fa314, transparent 70%), var(--bg); }
@@ -340,7 +341,7 @@ button.primary.play-round:disabled { transform: none; box-shadow: none; filter: 
 .tracks li.cur .n { color: var(--accent); }
 
 /* ---------- La platine (barre de lecture) ---------- */
-.bar { grid-area: bar; position: relative; display: grid; grid-template-columns: 1fr minmax(0, 2fr) 1fr; gap: 1rem; align-items: center; padding: 1rem 1.2rem .9rem; padding-bottom: max(.9rem, env(safe-area-inset-bottom)); background: var(--deck); color: var(--deck-fg); }
+.bar { grid-area: bar; position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); /* colonnes latérales égales : la lecture reste pile au centre */ gap: 1rem; align-items: center; padding: 1rem 1.2rem .9rem; padding-bottom: max(.9rem, env(safe-area-inset-bottom)); background: var(--deck); color: var(--deck-fg); }
 .bar::before { content: ""; position: absolute; inset: 0 0 auto; height: 2px; background: var(--flow); } /* le fil rose */
 .np { display: flex; gap: .8rem; align-items: center; min-width: 0; }
 #np-cover { width: 52px; height: 52px; border-radius: var(--radius-sm); object-fit: cover; background: var(--deck-line); flex: none; }
@@ -368,8 +369,12 @@ a#np-artist[href]:hover { color: var(--deck-fg); text-decoration: underline; }
 .bar.playing .i-pause { display: block; }
 .seek { display: flex; gap: .7rem; align-items: center; width: 100%; font-size: .75rem; color: var(--deck-dim); font-variant-numeric: tabular-nums; }
 .seek input { flex: 1; }
-.extra { justify-self: end; display: flex; align-items: center; gap: .5rem; }
-#vol { width: 110px; }
+.extra { justify-self: end; display: flex; align-items: center; gap: .5rem; min-width: 0; }
+#vol { flex: 0 1 110px; width: 110px; min-width: 48px; } /* se raccourcit avant que la colonne ne déborde */
+/* Fenêtres moyennes : la lecture garde le centre ; à droite, on retire d'abord le moins utile */
+@media (max-width: 1400px) { .bar { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr); } .extra { gap: .25rem; } }
+@media (max-width: 1100px) { .bar .extra #np-quality { display: none; } } /* la fiche technique reste dans la liste des titres */
+@media (max-width: 900px) { .bar .extra #np-mood { display: none; } }
 input[type="range"] { accent-color: var(--accent); padding: 0; background: none; border: none; min-height: 24px; cursor: pointer; }
 
 /* ---------- Ren (sprites/ren-*.svg) : au repos à l'arrêt, danse pendant la lecture ----------
@@ -653,14 +658,14 @@ button.hb-label:hover span:first-child { color: var(--accent); }
   .grid { gap: 1.2rem .8rem; }
   h2 { margin-top: 2rem; }
 
-  /* Platine : pochette + titre | lecture, suivant, file — progression en dessous */
-  .bar { grid-template-columns: 1fr auto auto; gap: .2rem .4rem; padding: .6rem .6rem .3rem; }
+  /* Platine : pochette + titre | lecture, suivant — progression | file, Zen, sortie en dessous */
+  .bar { grid-template-columns: 1fr auto; gap: .2rem .4rem; padding: .6rem .6rem .3rem; }
   .ctl { display: contents; }
   .btns { grid-column: 2; grid-row: 1; gap: 0; }
   .btns::after { display: none; } /* pas de centrage à équilibrer sur mobile : on garde la place */
   #prev, #vol, #t-cur, #t-dur, #np-quality, #shuffle-btn { display: none; } /* place pour le titre ; l'aléatoire reste en haut de Titres */
-  .extra { grid-column: 3; grid-row: 1; }
-  .seek { grid-column: 1 / -1; grid-row: 2; }
+  .extra { grid-column: 2; grid-row: 2; gap: 0; } /* les boutons sous la lecture : le titre garde toute la ligne */
+  .seek { grid-column: 1; grid-row: 2; }
   #np-cover { width: 44px; height: 44px; }
   #toast { bottom: 10rem; }
   main { padding-bottom: .6rem; }
@@ -754,3 +759,21 @@ button.hb-label:hover span:first-child { color: var(--accent); }
 .yt-cancel:hover { color: var(--text, #e8e8e8); }
 
 .muted { color: var(--dim); font-size: .9rem; }
+
+/* App de bureau : barre de titre de Zaza à la place de celle du système */
+#titlebar { display: none; }
+html.desktop #titlebar { display: flex; justify-content: flex-end; position: fixed; inset: 0 0 auto; height: 2rem; z-index: 50; background: var(--deck); user-select: none; -webkit-user-select: none; }
+html.desktop #app { height: calc(100dvh - 2rem); margin-top: 2rem; padding-top: 0; }
+html.desktop-mac #titlebar { padding-left: 5rem; } /* place des trois boutons de couleur */
+.tb-btns { display: flex; }
+.tb-btn { width: 2.9rem; height: 2rem; min-height: 0; padding: 0; border: none; border-radius: 0; background: none; color: var(--deck-dim); display: grid; place-items: center; }
+.tb-btn svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; shape-rendering: crispEdges; }
+.tb-btn:hover { background: var(--deck-line); color: var(--deck-fg); }
+.tb-btn.tb-close:hover { background: var(--accent); color: var(--accent-fg); }
+.tb-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* Zen : la barre s'efface sur la scène et revient au survol */
+html.desktop #app.zen { height: 100dvh; margin-top: 0; }
+html.desktop:has(#app.zen) #titlebar { background: transparent; opacity: 0; transition: opacity .2s; }
+html.desktop:has(#app.zen) #titlebar:hover { opacity: 1; }
+/* App de bureau : pas de barre de défilement visible (la molette et le pavé tactile défilent toujours) */
+html.desktop, html.desktop * { scrollbar-width: none; }

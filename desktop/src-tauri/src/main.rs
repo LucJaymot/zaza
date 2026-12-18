@@ -147,13 +147,20 @@ fn main() {
 
             // Lancé avec la session (--hidden) : Zaza attend près de l'horloge, sans ouvrir de fenêtre
             let hidden = std::env::args().any(|a| a == "--hidden");
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Zaza")
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(420.0, 600.0)
                 .visible(!hidden)
-                .initialization_script(&format!("window.__ZAZA_URL = {};", serde_json::to_string(&cfg.url)?))
-                .build()?;
+                .theme(Some(tauri::Theme::Dark))
+                .initialization_script(&format!("window.__ZAZA_URL = {};", serde_json::to_string(&cfg.url)?));
+            // Pas de barre de titre système : l'app web dessine la sienne (Windows) ;
+            // sur Mac on garde les trois boutons de couleur, posés sur le contenu
+            #[cfg(not(target_os = "macos"))]
+            let builder = builder.decorations(false);
+            #[cfg(target_os = "macos")]
+            let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+            builder.build()?;
 
             // Touches multimédia du clavier, même quand Zaza n'est pas au premier plan
             for key in [Code::MediaPlayPause, Code::MediaTrackNext, Code::MediaTrackPrevious] {
