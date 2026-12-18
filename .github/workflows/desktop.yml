@@ -11,16 +11,18 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            rust: x86_64-pc-windows-msvc
             files: desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
           - os: macos-latest
-            target: aarch64-apple-darwin
-            files: desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            target: universal-apple-darwin # une seule app : Mac Intel et puces Apple
+            rust: aarch64-apple-darwin,x86_64-apple-darwin
+            files: desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.rust }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri
