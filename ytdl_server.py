@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serveur local pour chercher et télécharger l'audio YouTube dans /mnt/c/Zaza."""
+"""Serveur d'outils de Zaza : imports YouTube/SoundCloud, tags, analyses, journal d'écoutes, sauvegardes."""
 
 import base64
 import glob
@@ -25,7 +25,7 @@ from mutagen.mp4 import MP4Cover, MP4Tags
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-MUSIC_DIR = "/mnt/c/Zaza"
+MUSIC_DIR = os.environ.get("ZAZA_MUSIC", "/mnt/c/Zaza")  # sur le VPS : le dossier musique lu par Navidrome
 PORT = 8001
 # Journal d'écoute partagé par tous les appareils : une ligne JSON [horodatage ms, id du titre, durée s] par écoute.
 # Hors du dossier de musique (Navidrome n'a pas à le voir).
@@ -699,6 +699,11 @@ def load_token():
 TOKEN = load_token()
 
 
+def origin_ok(origin, host):
+    """Origine listée, ou app servie par la même machine que ce serveur (ex. http://100.x.y.z:8000 → 100.x.y.z:8001)."""
+    return origin in ORIGINS or urlparse(origin).hostname == urlparse(f"//{host}").hostname
+
+
 def token_ok(given):
     return bool(given) and hmac.compare_digest(given.encode(), TOKEN.encode())
 
@@ -751,7 +756,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _cors(self):
         origin = self.headers.get("Origin")
-        if origin in ORIGINS:
+        if origin and origin_ok(origin, self.headers.get("Host", "")):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -760,7 +765,7 @@ class Handler(BaseHTTPRequestHandler):
     def _allowed(self):
         """Origine connue (ou aucune : lien ouvert directement) et bonne clé, en en-tête ou en paramètre t (images)."""
         origin = self.headers.get("Origin")
-        if origin and origin not in ORIGINS:
+        if origin and not origin_ok(origin, self.headers.get("Host", "")):
             self._json(403, {"error": f"Origine non autorisée : {origin} (ajoute-la à ZAZA_ORIGINS)"}); return False
         given = self.headers.get("X-Zaza-Token") or parse_qs(urlparse(self.path).query).get("t", [""])[0]
         if not token_ok(given):

@@ -1,0 +1,37 @@
+# Fabrique l'app de bureau (installateur Windows + app Mac). Lancée à la main seulement :
+# onglet Actions → « App de bureau » → Run workflow, ou `gh workflow run desktop.yml`.
+name: App de bureau
+on: workflow_dispatch
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            files: desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            files: desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fabrication
+        working-directory: desktop
+        run: npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zaza-${{ matrix.target }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error

@@ -113,7 +113,9 @@ async function attempt(fn) {
 }
 
 // ytdl_server.py (import, tags, images, journal d'écoute) : adresse à changer lors du passage au VPS
-const YTDL = 'http://127.0.0.1:8001';
+// Adresse du serveur d'outils : réglable ; par défaut, la même machine que l'app, port 8001 (marche aussi depuis l'iPhone)
+const ytDefault = () => `${location.protocol}//${['localhost', ''].includes(location.hostname) ? '127.0.0.1' : location.hostname}:8001`;
+const YTDL = (localStorage.getItem('zaza.ytUrl') || ytDefault()).replace(/\/+$/, '');
 // Clé du serveur d'outils (affichée au démarrage de ytdl_server.py), ajoutée à chaque appel vers lui
 const ytKey = () => localStorage.getItem('zaza.ytKey') ?? '';
 const ytImg = url => `${url}${url.includes('?') ? '&' : '?'}t=${encodeURIComponent(ytKey())}`; // une <img> ne peut pas envoyer d'en-tête
@@ -1902,6 +1904,11 @@ const views = {
       h('form', { className: 'inline-form', onsubmit: async e => {
           e.preventDefault();
           localStorage.setItem('zaza.ytKey', e.target.elements.key.value.trim());
+          const url = e.target.elements.url.value.trim().replace(/\/+$/, '');
+          if (url !== (localStorage.getItem('zaza.ytUrl') ?? '')) { // l'adresse sert dès le chargement : on recharge l'app
+            url ? localStorage.setItem('zaza.ytUrl', url) : localStorage.removeItem('zaza.ytUrl');
+            return location.reload();
+          }
           try {
             const res = await fetch(`${YTDL}/backups`, { signal: AbortSignal.timeout(4000) });
             const j = await res.json().catch(() => ({}));
@@ -1909,6 +1916,8 @@ const views = {
             if (res.ok) route();
           } catch { toast('Serveur d’outils injoignable : lance python3 ytdl_server.py'); }
         } },
+        h('label', { htmlFor: 'yt-url', textContent: 'Adresse' }),
+        h('input', { id: 'yt-url', name: 'url', type: 'url', placeholder: ytDefault(), value: localStorage.getItem('zaza.ytUrl') ?? '' }),
         h('label', { htmlFor: 'yt-key', textContent: 'Clé d’accès (affichée au lancement de ytdl_server.py)' }),
         h('input', { id: 'yt-key', name: 'key', type: 'password', autocomplete: 'off', value: ytKey() }),
         h('button', { type: 'submit', textContent: 'Enregistrer' })),

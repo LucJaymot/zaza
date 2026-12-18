@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Zaza</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #141416; color: #f2f2f2; font: 15px/1.5 system-ui, sans-serif; }
+  body { display: grid; place-items: center; text-align: center; }
+  img { width: 96px; height: 96px; image-rendering: pixelated; border-radius: 16px; }
+  p { color: #9a9aa2; margin: 1rem 0 0; }
+  button { margin-top: 1rem; padding: .6rem 1.2rem; border: 1px solid #FF8FA3; border-radius: 999px; background: none; color: #f2f2f2; font: inherit; cursor: pointer; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <img src="icon.png" alt="">
+  <p id="msg" role="status">Démarrage de Zaza…</p>
+  <button id="retry" type="button" hidden>Réessayer</button>
+</main>
+<script>
+// Attend que le serveur de l'app réponde (lancé à l'instant par Zaza, ou distant), puis l'ouvre.
+const url = window.__ZAZA_URL;
+const msg = document.getElementById('msg'), retry = document.getElementById('retry');
+async function wait() {
+  retry.hidden = true; msg.textContent = 'Démarrage de Zaza…';
+  for (let i = 0; i < 60; i++) {
+    try { await fetch(url, { mode: 'no-cors', cache: 'no-store' }); location.replace(url); return; } catch {}
+    await new Promise(r => setTimeout(r, 500));
+  }
+  msg.textContent = `Zaza ne répond pas à ${url}. Vérifie l'adresse dans « Modifier la configuration » (icône Zaza près de l'horloge), puis redémarre Zaza.`;
+  retry.hidden = false;
+}
+retry.onclick = wait;
+wait();
+</script>
+</body>
+</html>
