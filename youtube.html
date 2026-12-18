@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zaza – Importer depuis YouTube</title>
+  <style>
+    :root {
+      --bg: #0f0f0f;
+      --surface: #1a1a1a;
+      --border: #2a2a2a;
+      --text: #e8e8e8;
+      --muted: #888;
+      --accent: #d4a843;
+      --ok: #4caf50;
+      --err: #e05252;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.5 system-ui, sans-serif;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 2rem 1rem;
+    }
+    h1 { font-size: 1.3rem; font-weight: 600; margin-bottom: 1.5rem; color: var(--accent); }
+    form {
+      width: 100%;
+      max-width: 520px;
+      display: flex;
+      flex-direction: column;
+      gap: .75rem;
+    }
+    input[type=url] {
+      width: 100%;
+      padding: .7rem 1rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      font-size: 1rem;
+      outline: none;
+    }
+    input[type=url]:focus { border-color: var(--accent); }
+    button {
+      padding: .7rem 1.5rem;
+      background: var(--accent);
+      color: #111;
+      font-weight: 700;
+      font-size: 1rem;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: opacity .15s;
+    }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    #log {
+      width: 100%;
+      max-width: 520px;
+      margin-top: 1.25rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: .75rem 1rem;
+      font: 13px/1.6 'Menlo', monospace;
+      color: var(--muted);
+      max-height: 320px;
+      overflow-y: auto;
+      display: none;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    #log.visible { display: block; }
+    .line-ok { color: var(--ok); }
+    .line-err { color: var(--err); }
+    .line-done { color: var(--accent); font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>🎵 Importer depuis YouTube</h1>
+  <form id="form">
+    <input type="url" id="url" placeholder="https://www.youtube.com/watch?v=…" required>
+    <button type="submit" id="btn">Télécharger l'audio</button>
+  </form>
+  <pre id="log"></pre>
+
+  <script>
+    const form = document.getElementById('form');
+    const btn  = document.getElementById('btn');
+    const log  = document.getElementById('log');
+    const url  = document.getElementById('url');
+
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      const yt = url.value.trim();
+      if (!yt) return;
+
+      btn.disabled = true;
+      log.textContent = '';
+      log.className = 'visible';
+
+      try {
+        const res = await fetch('http://127.0.0.1:8001/download', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: yt }),
+        });
+
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+
+          // parser SSE minimal
+          const parts = buf.split('\n\n');
+          buf = parts.pop();
+          for (const block of parts) {
+            let event = 'progress', data = '';
+            for (const line of block.split('\n')) {
+              if (line.startsWith('event: ')) event = line.slice(7);
+              if (line.startsWith('data: '))  data  = JSON.parse(line.slice(6));
+            }
+            if (!data) continue;
+            const span = document.createElement('span');
+            if (event === 'done')  span.className = 'line-done';
+            else if (event === 'error') span.className = 'line-err';
+            else if (data.startsWith('[download]')) span.className = 'line-ok';
+            span.textContent = data + '\n';
+            log.appendChild(span);
+            log.scrollTop = log.scrollHeight;
+          }
+        }
+      } catch (err) {
+        const span = document.createElement('span');
+        span.className = 'line-err';
+        span.textContent = 'Erreur : ' + err.message + '\n(ytdl_server.py tourne bien sur le port 8001 ?)\n';
+        log.appendChild(span);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
