@@ -3,7 +3,7 @@
   "identifier": "fenetre",
   "description": "La barre de titre de Zaza (dans l'app web) peut déplacer, réduire, agrandir et fermer la fenêtre. Rien d'autre.",
   "windows": ["main"],
-  "remote": { "urls": ["http://*", "https://*"] },
+  "remote": { "urls": ["http://*:*", "https://*:*"] },
   "permissions": [
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",

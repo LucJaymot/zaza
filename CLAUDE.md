@@ -14,7 +14,7 @@ Application personnelle de streaming musical de Luc. Réponds en français.
 1. **Maintenant** : dev en local sur le PC Windows, avec Navidrome local pointé sur un dossier de musique.
    - En place : Debian sous WSL2, Navidrome 0.65 installé via le `.deb` officiel (service systemd `navidrome`, config `/etc/navidrome/navidrome.toml`, données `/var/lib/navidrome`), ffmpeg installé.
    - Musique : `C:\Zaza` (= `/mnt/c/Zaza`), rescan toutes les heures (`[Scanner] Schedule = "1h"` ; l'ancienne clé `ScanSchedule` est ignorée par Navidrome 0.65, et le watcher ne voit pas les changements côté Windows).
-   - Navidrome : http://localhost:4533 (compte `ZazaAdmin`). App : `python3 -m http.server 8000` dans ce dossier → http://localhost:8000.
+   - Navidrome : http://localhost:4533 (compte `ZazaAdmin`). App : `python3 serve.py 8000` dans ce dossier (comme `http.server`, sans cache périmé) → http://localhost:8000.
 2. **Plus tard** : Navidrome installé directement sur le VPS OVH sous Ubuntu (binaire + service systemd, **pas de Docker**) (40 Go, Canada), dossiers musique et données séparés.
 3. **Plus tard** : migration vers un NAS (copie des deux dossiers, nouvelle adresse serveur dans l'app).
 

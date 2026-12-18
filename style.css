@@ -376,7 +376,13 @@ a#np-artist[href]:hover { color: var(--deck-fg); text-decoration: underline; }
 @media (max-width: 1400px) { .bar { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr); } .extra { gap: .25rem; } }
 @media (max-width: 1100px) { .bar .extra #np-quality { display: none; } } /* la fiche technique reste dans la liste des titres */
 @media (max-width: 900px) { .bar .extra #np-mood { display: none; } }
-input[type="range"] { accent-color: var(--accent); padding: 0; background: none; border: none; min-height: 24px; cursor: pointer; }
+input[type="range"] { -webkit-appearance: none; appearance: none; accent-color: var(--accent); padding: 0; background: none; border: none; min-height: 24px; cursor: pointer; }
+/* Piste dessinée à la main : rose jusqu'à --fill (calculé en JS), identique dans Chrome, Safari (app Mac, iPhone) et Firefox */
+input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--fill, 0%), #ffffff2e var(--fill, 0%)); }
+input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border: 0; border-radius: 50%; background: var(--accent); }
+input[type="range"]::-moz-range-track { height: 4px; border-radius: 2px; background: #ffffff2e; }
+input[type="range"]::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
+input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--accent); }
 
 /* ---------- Ren (sprites/ren-*.svg) : au repos à l'arrêt, danse pendant la lecture ----------
    Deux SVG animés autonomes, affichés en <img> (leurs styles internes ne se mélangent pas) ;
@@ -909,3 +915,6 @@ html.desktop:has(#app.zen) #titlebar { background: transparent; opacity: 0; tran
 html.desktop:has(#app.zen) #titlebar:hover { opacity: 1; }
 /* App de bureau : pas de barre de défilement visible (la molette et le pavé tactile défilent toujours) */
 html.desktop, html.desktop * { scrollbar-width: none; }
+/* App Mac : menu plus grand (le texte y paraît plus petit que sous Windows) */
+html.desktop-mac #nav a { font-size: 1rem; min-height: 2.75rem; gap: .85rem; }
+html.desktop-mac #nav a svg { width: 22px; height: 22px; }

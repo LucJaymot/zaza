@@ -33,7 +33,17 @@ let mp3 = JSON.parse(localStorage.getItem('zaza.mobile') ?? String(matchMedia('(
 // part tel quel si le navigateur sait le lire : le recompresser en MP3 perdrait encore en qualité, pour un débit plus gros.
 const LOSSY = { opus: 'audio/ogg; codecs=opus', ogg: 'audio/ogg; codecs=vorbis', mp3: 'audio/mpeg', m4a: 'audio/mp4; codecs=mp4a.40.2', aac: 'audio/aac' };
 const playsRaw = s => LOSSY[s.suffix] && (s.bitRate || 0) <= 320 && audio.canPlayType(LOSSY[s.suffix]) !== '';
-const streamUrl = s => apiUrl('stream', mp3 && !playsRaw(s) ? { id: s.id, format: 'mp3', maxBitRate: 192 } : { id: s.id });
+// Format que ce navigateur ne sait pas lire (ex. Opus dans Safari / l'app Mac avant macOS 15.4) : converti en MP3 320 par Navidrome
+const cantPlay = s => LOSSY[s.suffix] && audio.canPlayType(LOSSY[s.suffix]) === '';
+// Flux converti à la volée par Navidrome : le navigateur ne peut pas y sauter (pas de plages d'octets),
+// on redemande donc le flux à partir de la position voulue (timeOffset, en secondes)
+const converted = s => !!s && ((mp3 && !playsRaw(s)) || cantPlay(s));
+const streamUrl = (s, from = 0) => apiUrl('stream', {
+  ...(mp3 && !playsRaw(s) ? { id: s.id, format: 'mp3', maxBitRate: 192 } : cantPlay(s) ? { id: s.id, format: 'mp3', maxBitRate: 320 } : { id: s.id }),
+  ...(from > 0 && converted(s) && { timeOffset: Math.floor(from) }) });
+// Position dans le titre : décalage du flux converti + position dans ce flux
+let offset = 0;
+const now = () => offset + (audio.currentTime || 0);
 // Qualité réelle du fichier : « FLAC 24/96 » (sans perte) ou « OPUS 124 » (kbit/s)
 const LOSSLESS = new Set(['flac', 'wav', 'aiff', 'aif', 'alac', 'ape', 'wv', 'dsf', 'dff']);
 const quality = s => {
@@ -80,6 +90,8 @@ const fmt = s => { s = Math.floor(s || 0); return `${Math.floor(s / 60)}:${Strin
 const fmtTotal = s => { const m = Math.round((s || 0) / 60), hh = Math.floor(m / 60); return hh ? `${hh} h ${String(m % 60).padStart(2, '0')} min` : `${m} min`; };
 
 // ---------- Connexion ----------
+// Navidrome tourne sur la même machine que l'app (port 4533) : adresse pré-remplie, à partir de celle de la page
+{ const f = $('#login'); if (!f.server.value && location.hostname) f.server.value = f.server.placeholder = `${location.protocol}//${location.hostname}:4533`; }
 $('#login').addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target, err = f.querySelector('.error');
@@ -252,7 +264,7 @@ const remember = s => localStorage.setItem('zaza.recent', JSON.stringify([s, ...
 let pre = null, blobUrl = null, prefetching = false;
 audio.addEventListener('timeupdate', () => {
   const nxt = queue[pos + 1];
-  if (!nxt || prefetching || pre?.id === nxt.id || !(audio.duration - audio.currentTime < 30)) return;
+  if (!nxt || prefetching || pre?.id === nxt.id || !(dur() - now() < 30)) return;
   prefetching = true;
   fetch(streamUrl(nxt)).then(r => r.ok ? r.blob() : null).then(b => {
     if (!b) return;
@@ -269,10 +281,11 @@ function load({ play = true, at = 0 } = {}) {
   if (blobUrl && blobUrl !== pre?.url) URL.revokeObjectURL(blobUrl);
   blobUrl = pre?.id === s.id ? pre.url : null;
   if (blobUrl) pre = null;
-  audio.src = blobUrl ?? streamUrl(s);
+  offset = !blobUrl && converted(s) ? Math.floor(at) : 0;
+  audio.src = blobUrl ?? streamUrl(s, offset);
   showQuality(s);
   replayGain(s);
-  if (at) audio.addEventListener('loadedmetadata', () => { audio.currentTime = at; }, { once: true });
+  if (at && !offset) audio.addEventListener('loadedmetadata', () => { audio.currentTime = at; }, { once: true });
   if (play) audio.play().catch(() => {}); // iOS peut refuser l'autoplay : l'utilisateur relance avec ▶
   $('#np-title').textContent = s.title;
   resetTempo(); // nouveau titre, nouveau tempo
@@ -308,7 +321,7 @@ let lastSave = 0;
 function saveSession() {
   lastSave = Date.now();
   if (pos < 0) return localStorage.removeItem('zaza.session');
-  localStorage.setItem('zaza.session', JSON.stringify({ queue, ordered, pos, t: Math.floor(audio.currentTime || 0) }));
+  localStorage.setItem('zaza.session', JSON.stringify({ queue, ordered, pos, t: Math.floor(now()) }));
 }
 function restoreSession() {
   if (queue.length) return; // reconnexion pendant une écoute : on garde la file en cours
@@ -325,17 +338,25 @@ audio.addEventListener('timeupdate', () => { if (Date.now() - lastSave > 5000) s
 audio.addEventListener('pause', saveSession);
 addEventListener('pagehide', saveSession);
 const next = () => { if (pos < queue.length - 1) { pos++; load(); } };
-const prev = () => { if (audio.currentTime > 3 || pos <= 0) audio.currentTime = 0; else { pos--; load(); } };
+const prev = () => { if (now() > 3 || pos <= 0) seekTo(0); else { pos--; load(); } };
 const toggle = () => { if (!audio.src) { if (queue.length) { pos = Math.max(pos, 0); load(); } } else if (audio.paused) audio.play(); else audio.pause(); };
 
 audio.addEventListener('ended', next);
+// Flux converti à la volée (app Mac, Safari) : sa durée est « infinie » et Safari ne signale pas toujours la fin.
+// On passe donc au suivant quand la durée connue de Navidrome est atteinte.
+audio.addEventListener('timeupdate', () => {
+  const s = queue[pos];
+  if (!Number.isFinite(audio.duration) && s?.duration && !audio.paused && now() >= s.duration - .4 && audio.dataset.endedFor !== s.id) {
+    audio.dataset.endedFor = s.id; next();
+  }
+});
 
 // Écoute comptée par Navidrome (playCount) : règle usuelle, à la moitié du titre ou après 4 min, une fois par lancement.
 let scrobbled = null;
 audio.addEventListener('timeupdate', () => {
   const s = queue[pos];
-  if (!s || scrobbled === s.id || !audio.duration || audio.paused) return; // en pause (ex. position restaurée) : pas d'écoute
-  if (audio.currentTime >= Math.min(audio.duration / 2, 240)) {
+  if (!s || scrobbled === s.id || !dur() || audio.paused) return; // en pause (ex. position restaurée) : pas d'écoute
+  if (now() >= Math.min(dur() / 2, 240)) {
     scrobbled = s.id;
     logPlay(s);
     api('scrobble', { id: s.id, submission: true }).catch(() => {}); // une écoute non comptée ne doit pas gêner la lecture
@@ -618,18 +639,31 @@ if ('mediaSession' in navigator) {
 }
 
 // Barre de progression : on ne la met pas à jour pendant que l'utilisateur la fait glisser.
+// Durée du titre : celle du fichier, sinon celle de Navidrome (un flux converti à la volée annonce une durée infinie)
+const dur = () => Number.isFinite(audio.duration) && !offset ? audio.duration : queue[pos]?.duration || 0;
+// Aller à t secondes : flux converti (hors copie en mémoire) → redemandé à partir de t ; sinon saut classique
+function seekTo(t) {
+  const s = queue[pos];
+  if (!converted(s) || blobUrl) { audio.currentTime = t; return; }
+  const playing = !audio.paused;
+  offset = Math.floor(t); audio.src = streamUrl(s, offset);
+  if (playing) audio.play().catch(() => {});
+}
 const seek = $('#seek');
+// Partie rose des curseurs (lecture, volume) : dessinée par le CSS d'après --fill, car Safari n'en affiche pas
+const fill = el => el.style.setProperty('--fill', `${(el.value - el.min) / ((el.max - el.min) || 1) * 100}%`);
+addEventListener('input', e => { if (e.target.type === 'range') fill(e.target); });
 let dragging = false;
-const seekText = t => { seek.ariaValueText = `${fmt(t)} sur ${fmt(audio.duration)}`; };
+const seekText = t => { seek.ariaValueText = `${fmt(t)} sur ${fmt(dur())}`; };
 seek.addEventListener('input', () => { dragging = true; $('#t-cur').textContent = fmt(seek.value); seekText(seek.value); });
-seek.addEventListener('change', () => { audio.currentTime = seek.value; dragging = false; });
-audio.addEventListener('loadedmetadata', () => { seek.max = Math.floor(audio.duration) || 0; $('#t-dur').textContent = fmt(audio.duration); });
+seek.addEventListener('change', () => { seekTo(+seek.value); dragging = false; });
+audio.addEventListener('loadedmetadata', () => { seek.max = Math.floor(dur()) || 0; fill(seek); $('#t-dur').textContent = fmt(dur()); });
 audio.addEventListener('timeupdate', () => {
-  bar.style.setProperty('--p', audio.duration ? audio.currentTime / audio.duration : 0); // trait de progression du mini-lecteur
+  bar.style.setProperty('--p', dur() ? now() / dur() : 0); // trait de progression du mini-lecteur
   if (dragging) return;
-  seek.value = Math.floor(audio.currentTime);
-  seekText(audio.currentTime);
-  $('#t-cur').textContent = fmt(audio.currentTime);
+  seek.value = Math.floor(now()); fill(seek);
+  seekText(now());
+  $('#t-cur').textContent = fmt(now());
 });
 
 const vol = $('#vol');
@@ -637,7 +671,7 @@ const vol = $('#vol');
 // shortcut: le lecteur ne peut qu'atténuer (volume ≤ 1) : un titre plus faible que la référence n'est pas remonté.
 // Pour le remonter, il faudrait repasser le son par Web Audio (GainNode), ce qu'on évite pour le changement de sortie.
 let userVol = Number(localStorage.getItem('zaza.vol') ?? 1), rgFactor = 1, rgDb = null;
-const applyVol = () => { audio.volume = Math.min(1, userVol * rgFactor); };
+const applyVol = () => { audio.volume = Math.min(1, userVol * rgFactor); fill(vol); };
 // Mode : 'track' (par titre, défaut), 'album' (garde les écarts voulus dans un album), 'off'
 function replayGain(s) {
   const mode = localStorage.getItem('zaza.rg') ?? 'track', rg = s?.replayGain;
@@ -1501,7 +1535,7 @@ async function loadLyrics() {
 // Paroles synchronisées : la ligne en cours est mise en avant et centrée
 function showLyricLine() {
   if (lyricsBox.hidden || lyricLines[0]?.t == null) return;
-  const i = lyricLines.findLastIndex(l => l.t <= audio.currentTime + .2);
+  const i = lyricLines.findLastIndex(l => l.t <= now() + .2);
   if (lyricsBox.dataset.cur === String(i)) return;
   lyricsBox.dataset.cur = i;
   [...lyricsBox.children].forEach((p, j) => { p.className = j === i ? 'cur' : Math.abs(j - i) === 1 ? 'near' : ''; });

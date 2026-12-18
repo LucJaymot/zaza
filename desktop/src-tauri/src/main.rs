@@ -30,8 +30,8 @@ impl Default for Config {
             url: "http://localhost:8000".into(),
             commands: if cfg!(windows) {
                 vec![
-                    "wsl.exe -d Debian --cd /home/lucho/ZAZA -- python3 -m http.server 8000".into(),
-                    "wsl.exe -d Debian --cd /home/lucho/ZAZA -- python3 -u ytdl_server.py".into(),
+                    "wsl.exe -d Debian --cd /home/lucho/ZAZA -- python3 serve.py 8000".into(),
+                    "wsl.exe -d Debian --cd /home/lucho/ZAZA -- env ZAZA_HOST=0.0.0.0 python3 -u ytdl_server.py".into(),
                 ]
             } else {
                 vec![]
@@ -70,6 +70,10 @@ fn load_config(app: &AppHandle) -> Config {
 fn start_servers(app: &AppHandle, commands: &[String]) -> Vec<Child> {
     let path = log_path(app);
     let _ = fs::create_dir_all(path.parent().unwrap());
+    // Journal repris à zéro au-delà de 5 Mo : il ne grossit pas sans fin
+    if fs::metadata(&path).map(|m| m.len() > 5_000_000).unwrap_or(false) {
+        let _ = fs::remove_file(&path);
+    }
     let Ok(log) = OpenOptions::new().create(true).append(true).open(&path) else {
         return vec![];
     };
@@ -119,6 +123,19 @@ fn open_file(path: &PathBuf) {
     }
 }
 
+/// Ouvre une adresse dans le navigateur habituel (lien externe, image à enregistrer…).
+fn open_in_browser(url: &str) {
+    #[cfg(windows)]
+    let opened = Command::new("explorer").arg(url).spawn();
+    #[cfg(target_os = "macos")]
+    let opened = Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let opened = Command::new("xdg-open").arg(url).spawn();
+    if let Err(e) = opened {
+        eprintln!("{url} : {e}");
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         // Deuxième lancement : on ramène la fenêtre existante au lieu d'ouvrir un second Zaza
@@ -147,12 +164,25 @@ fn main() {
 
             // Lancé avec la session (--hidden) : Zaza attend près de l'horloge, sans ouvrir de fenêtre
             let hidden = std::env::args().any(|a| a == "--hidden");
+            // Seules l'app (son adresse) et la page de chargement s'ouvrent dans la fenêtre ; le reste part dans le navigateur
+            let app_origin = tauri::Url::parse(&cfg.url).map(|u| u.origin()).ok();
             let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Zaza")
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(420.0, 600.0)
                 .visible(!hidden)
-                .theme(Some(tauri::Theme::Dark));
+                .theme(Some(tauri::Theme::Dark))
+                .on_navigation(move |u| {
+                    let inside = matches!(u.scheme(), "tauri" | "blob" | "data" | "about")
+                        || u.host_str() == Some("tauri.localhost")
+                        || app_origin.as_ref() == Some(&u.origin());
+                    if !inside { open_in_browser(u.as_str()); }
+                    inside
+                })
+                // Lien « nouvel onglet » : ouvert dans le navigateur
+                .on_new_window(|u, _| { open_in_browser(u.as_str()); tauri::webview::NewWindowResponse::Deny })
+                // Téléchargements (visuel du mois…) acceptés, rangés dans Téléchargements ; sans ce gestionnaire, le Mac les annule
+                .on_download(|_, _| true);
             // Pas de barre de titre système : l'app web dessine la sienne (Windows) ;
             // sur Mac on garde les trois boutons de couleur, posés sur le contenu
             #[cfg(not(target_os = "macos"))]
